@@ -18,6 +18,7 @@ import config.ConfigItem
 import config.ConfigParser
 import config.ConfigWriter
 import config.ConfigValidator
+import config.MacroLimits
 import config.Force
 import config.ScanSet
 import config.MacroCommandType
@@ -441,7 +442,8 @@ class SCCUIWindowState(
             if (remaps.isNotEmpty()) blocks += RemapBlock(if (l == 0) null else l, remaps)
         }
         val allMacros = macros.filter { it.trigger != "" }.map(::fromUiMacro)
-        if (allMacros.isNotEmpty()) blocks += MacroBlock(allMacros)
+        // A macroblock holds at most 255 bytes, so larger sets of macros go into several blocks.
+        MacroLimits.splitIntoBlocks(allMacros).forEach { blocks += MacroBlock(it) }
 
         val items = keptItems.toMutableList()
         if (appendSection && blocks.isNotEmpty()) {
@@ -740,6 +742,13 @@ class SCCUIWindowState(
         while (mTextFieldSizeActionKey.size < macro.actions.size) mTextFieldSizeActionKey.add(Size.Zero)
     }
 
+    /** Commands of the macro being edited on press and on release, as the converter counts them. */
+    fun editedCommandCounts(): Pair<Int, Int> {
+        val filled = actionTemp.indices.filter { actionTemp[it] != "" }
+        val onPress = filled.count { !actionOnBreakTemp.getOrElse(it) { false } } + if (clearMetaFirstTemp) 1 else 0
+        return onPress to filled.count { actionOnBreakTemp.getOrElse(it) { false } }
+    }
+
     /** Moves action [from] to [to] in all temp lists. */
     fun swapActions(from: Int, to: Int) {
         listOf(actionTemp, actionDescriptionTemp, actionKeyTemp, actionKeyDescriptionTemp).forEach { java.util.Collections.swap(it, from, to) }
@@ -836,7 +845,8 @@ class SCCUIWindowState(
             }
             macros[selectedMacro].clearMetaFirst = clearMetaFirstTemp
             macros[selectedMacro].noRestoreMeta = noRestoreMetaTemp
-            statusText = "Macro saved."
+            val problems = MacroLimits.problems(fromUiMacro(macros[selectedMacro]))
+            statusText = if (problems.isEmpty()) "Macro saved." else "Macro saved, but it cannot be flashed: " + problems.joinToString(" ")
         } else {
             statusText = "Please fill all fields before you save."
         }

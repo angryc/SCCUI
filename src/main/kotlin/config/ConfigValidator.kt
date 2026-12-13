@@ -43,6 +43,15 @@ object ConfigValidator {
             }
         }
 
+        // Size limits of macros and macroblocks.
+        macros.forEach { warnings += MacroLimits.problems(it) }
+        config.itemsOf<MacroBlock>().forEach { block ->
+            val bytes = MacroLimits.blockBytes(block.macros)
+            if (bytes > MacroLimits.MAX_BLOCK_BYTES && block.macros.all { MacroLimits.problems(it).isEmpty() }) {
+                warnings += "A macroblock with ${block.macros.size} macros is $bytes bytes, the converter allows ${MacroLimits.MAX_BLOCK_BYTES}. Split it into several macroblocks."
+            }
+        }
+
         // Selects: a SELECT_n code toggles ifselect n sections.
         val outputs = remapBlocks.flatMap { it.remaps }.map { it.to } +
             macros.flatMap { it.commands + it.onBreak?.commands.orEmpty() }.flatMap { it.args }.map { it.uppercase() }

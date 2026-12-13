@@ -617,6 +617,13 @@ private fun editMacro(state: SCCUIWindowState) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             labeledCheckbox(state, "Release all modifiers first", state.clearMetaFirstTemp) { state.clearMetaFirstTemp = it }
             labeledCheckbox(state, "Keep modifiers after release (norestoremeta)", state.noRestoreMetaTemp) { state.noRestoreMetaTemp = it }
+            val (onPress, onRelease) = state.editedCommandCounts()
+            val max = config.MacroLimits.MAX_COMMANDS
+            Text(
+                "Commands: $onPress / $max on press, $onRelease / $max on release",
+                color = if (onPress > max || onRelease > max) Color(0xFFFFFF55) else state.textColor,
+                fontFamily = state.oldFont,
+            )
         }
         //macro actions (action, value)
         state.macros[state.selectedMacro].actions.forEach() {

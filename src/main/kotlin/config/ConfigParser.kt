@@ -270,11 +270,11 @@ object ConfigParser {
                     args.any { it.lowercase() !in META_ARGUMENT_NAMES && it.lowercase() !in META_ALIASES } ->
                         issue(line, "${type.name}: unknown meta in '${args.joinToString(" ")}'")
                 }
-                ArgKind.MILLISECONDS -> if (args.size != 1 || args[0].toIntOrNull()?.let { it >= 0 } != true) {
-                    issue(line, "${type.name} expects a delay in milliseconds")
+                ArgKind.MILLISECONDS -> if (args.size != 1 || args[0].toIntOrNull()?.let { it in 0..MacroLimits.MAX_DELAY_MS } != true) {
+                    issue(line, "${type.name} expects a delay of 0-${MacroLimits.MAX_DELAY_MS} milliseconds")
                 }
                 ArgKind.COMMAND -> if (args.isEmpty()) {
-                    // A bare PUSH_META just saves the metas.
+                    issue(line, "${type.name} must be combined with a command, e.g. PUSH_META CLEAR_META all")
                 } else {
                     checkCommand(line, MacroCommand(args[0].uppercase(), args.drop(1)))
                 }

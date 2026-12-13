@@ -188,7 +188,7 @@ enum class MacroCommandType(val argKind: ArgKind, val description: String, val s
     TOGGLE_META(ArgKind.METAS, "Toggle the given metas"),
     POP_META(ArgKind.NONE, "Restore metas from the last PUSH_META"),
     POP_ALL_META(ArgKind.NONE, "Restore metas from the first PUSH_META"),
-    DELAY(ArgKind.MILLISECONDS, "Wait the given number of milliseconds"),
+    DELAY(ArgKind.MILLISECONDS, "Wait 0-255 milliseconds"),
     CLEAR_ALL(ArgKind.NONE, "Internal use, e.g. after a buffer overrun"),
     BOOT(ArgKind.NONE, "Jump to the bootloader", sinceVersion = "1.0"),
     PUSH_META(ArgKind.COMMAND, "Save metas for later, then run the given command");
