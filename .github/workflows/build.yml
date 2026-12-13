@@ -16,15 +16,22 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14          # Apple Silicon
+          - os: macos-15          # Apple Silicon
             task: packageDmg
-            files: build/compose/binaries/main/dmg/*.dmg
+            ext: dmg
+            platform: macos-arm64
+          - os: macos-15-intel    # Intel Macs
+            task: packageDmg
+            ext: dmg
+            platform: macos-x64
           - os: windows-latest
             task: packageMsi
-            files: build/compose/binaries/main/msi/*.msi
+            ext: msi
+            platform: windows-x64
           - os: ubuntu-latest
             task: packageDeb
-            files: build/compose/binaries/main/deb/*.deb
+            ext: deb
+            platform: linux-x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -42,8 +49,10 @@ jobs:
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             echo "args=-PappVersion=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            echo "label=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           else
             echo "args=" >> "$GITHUB_OUTPUT"
+            echo "label=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Test
@@ -52,13 +61,22 @@ jobs:
       - name: Package
         run: ./gradlew ${{ matrix.task }} ${{ steps.version.outputs.args }} --console=plain
 
+      # Give each installer a unique name, e.g. SCCUI-v1.0.0-beta13-macos-x64.dmg
+      - name: Rename installer
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp build/compose/binaries/main/${{ matrix.ext }}/*.${{ matrix.ext }} \
+            "dist/SCCUI-${{ steps.version.outputs.label }}-${{ matrix.platform }}.${{ matrix.ext }}"
+
       - uses: actions/upload-artifact@v4
         with:
-          name: SCCUI-${{ runner.os }}
-          path: ${{ matrix.files }}
+          name: SCCUI-${{ matrix.platform }}
+          path: dist/*
 
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ matrix.files }}
+          files: dist/*
+          prerelease: ${{ contains(github.ref_name, '-') }}

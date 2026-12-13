@@ -14,7 +14,8 @@ repositories {
 val composeVersion = extra["compose.version"] as String
 
 // Installer version, e.g. ./gradlew packageDmg -PappVersion=1.2.0 (CI takes it from the v* tag).
-val appVersion = (findProperty("appVersion") as String?) ?: "1.1.0"
+// Installers only accept MAJOR.MINOR.PATCH, so a suffix like "-beta13" is dropped here.
+val appVersion = ((findProperty("appVersion") as String?) ?: "1.1.0").substringBefore('-')
 
 kotlin {
     compilerOptions {
