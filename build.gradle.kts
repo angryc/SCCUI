@@ -60,3 +60,11 @@ compose.desktop {
         }
     }
 }
+
+// The bundled Linux tools (scas, scwr, ...) are 32-bit programs: the DEB pulls in the
+// 32-bit C and C++ runtimes so they run on 64-bit systems (needs multiarch i386 enabled).
+tasks.withType<org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask>().configureEach {
+    if (name == "packageDeb" || name == "packageReleaseDeb") {
+        freeArgs.addAll("--linux-package-deps", "libc6:i386,libstdc++6:i386")
+    }
+}
