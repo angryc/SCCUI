@@ -55,14 +55,15 @@ jobs:
             echo "label=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           fi
 
-      # 64-bit scas, scdis and sctool from thentenaar/sctools, checked against the bundled 32-bit tools.
-      - name: Build 64-bit Linux tools
+      # 64-bit sctool from thentenaar/sctools for talking to the converter. The i386 libraries let the
+      # tests run the bundled 32-bit scas.
+      - name: Build 64-bit sctool
         if: runner.os == 'Linux'
         run: |
           sudo dpkg --add-architecture i386
           sudo apt-get update -q
           sudo apt-get install -y -q libhidapi-dev libc6:i386 libstdc++6:i386
-          scripts/build-sctools.sh --compare
+          scripts/build-sctools.sh
 
       - name: Test
         run: ./gradlew test --console=plain

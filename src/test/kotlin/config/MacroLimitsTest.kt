@@ -48,9 +48,8 @@ class MacroLimitsTest {
 
     @Test
     fun `split blocks are accepted by the real scas`() {
-        // Runs on Linux with the 64-bit scas from scripts/build-sctools.sh, or else the bundled 32-bit one
-        // (needs libc6:i386 and libstdc++6:i386).
-        val scas = Paths.get("resources/linux/x64/scas").takeIf { java.nio.file.Files.exists(it) } ?: Paths.get("resources/linux/scas")
+        // Runs where the bundled 32-bit Linux scas can run (needs libc6:i386 and libstdc++6:i386).
+        val scas = Paths.get("resources/linux/scas")
         val ok = runCatching {
             scas.toFile().setExecutable(true)
             ProcessBuilder(scas.toString()).redirectErrorStream(true).start().apply { waitFor(10, TimeUnit.SECONDS) }.exitValue() != 127

@@ -25,10 +25,10 @@ private const val BINARY_HEADER_BYTES = 2L
  * [ConverterToolException] instead of carrying on with a missing or stale file. Temporary files go to
  * [workDir], never into the (possibly read-only) app resources folder.
  *
- * On 64-bit Linux the app also ships 64-bit tools built from https://github.com/thentenaar/sctools in
- * [nativeDir]: scas, scdis and sctool, whose read/write/info/boot commands replace scrd/scwr/scinfo/scboot.
- * They are used first. If one of them cannot start (for example a missing library, exit code 127),
- * the app falls back to the original 32-bit tools for the rest of the session.
+ * On 64-bit Linux the app also ships a 64-bit sctool built from https://github.com/thentenaar/sctools in
+ * [nativeDir], whose read/write/info/boot commands replace scrd/scwr/scinfo/scboot. It is used first.
+ * If it cannot start (for example a missing library, exit code 127), the app falls back to the
+ * original 32-bit tools for the rest of the session. scas and scdis are always Soarer's originals.
  */
 class ConverterTools(
     private val toolsDir: Path,
@@ -51,7 +51,7 @@ class ConverterTools(
             Files.writeString(txt, configText)
             Files.deleteIfExists(bin)
         }
-        requireOk(runEither(listOf("scas", txt.toString(), bin.toString())))
+        requireOk(run("scas", txt.toString(), bin.toString()))
         if (!Files.exists(bin)) throw ConverterToolException("scas did not create a binary.")
         return bin
     }
@@ -81,7 +81,7 @@ class ConverterTools(
         }
         val read = requireDevice(requireOk(runEither(listOf("scrd", bin.toString()), listOf("sctool", "read", bin.toString()))))
         if (!Files.exists(bin)) throw ConverterToolException("${read.tool} did not save the config. Is the converter connected?", read)
-        requireOk(runEither(listOf("scdis", bin.toString(), txt.toString())))
+        requireOk(run("scdis", bin.toString(), txt.toString()))
         return withContext(Dispatchers.IO) { Files.readString(txt) }
     }
 
@@ -96,11 +96,8 @@ class ConverterTools(
     /** Runs one of the original tools from [toolsDir]. */
     suspend fun run(tool: String, vararg args: String): ToolRun = runIn(toolsDir, tool, *args)
 
-    /**
-     * Runs [native] from [nativeDir] while the 64-bit tools work (by default the same command as [legacy]),
-     * otherwise [legacy] from [toolsDir].
-     */
-    private suspend fun runEither(legacy: List<String>, native: List<String> = legacy): ToolRun {
+    /** Runs [native] (an sctool command) from [nativeDir] while it works, otherwise [legacy] from [toolsDir]. */
+    private suspend fun runEither(legacy: List<String>, native: List<String>): ToolRun {
         if (useNative && nativeDir != null) {
             val run = try {
                 runIn(nativeDir, native.first(), *native.drop(1).toTypedArray())

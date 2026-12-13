@@ -97,7 +97,7 @@ class ConverterToolsTest {
               write) echo "Device ready"; echo "Transfer complete" ;;
             esac
         """.trimIndent())
-        nativeScript("scdis", "echo 'remapblock' > \"$2\"")
+        script("scdis", "echo 'remapblock' > \"$2\"")
         val tools = sut()
         assertEquals("remapblock\n", tools.read())
         assertTrue(tools.write(work.resolve("x.scb")).output.contains("Transfer complete"))
