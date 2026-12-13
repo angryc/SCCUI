@@ -38,6 +38,7 @@ import config.RemapBlock
 import config.Side
 import converter.ConverterToolException
 import converter.ConverterTools
+import converter.MAX_SETTINGS_BYTES
 import java.nio.file.Files
 import common.getKeyboards
 import kotlinx.coroutines.*
@@ -1008,21 +1009,32 @@ class SCCUIWindowState(
         }
     }
 
+    /** Text of the flash confirmation, including the config size. */
+    var flashQuestion by mutableStateOf("Flash?")
+        private set
+
     private suspend fun flashConverter(configText: String) {
         isBusy = true
         try {
             statusText = "Assembling config..."
             val binary = tools.assemble(configText)
-            statusText = "Created binary file for flashing."
+            val size = tools.settingsSize(binary)
+            val sizeText = "$size / $MAX_SETTINGS_BYTES bytes"
+            if (size > MAX_SETTINGS_BYTES) {
+                statusText = "Config is too big for the converter: $sizeText. Remove some remaps or macros. Nothing was flashed."
+                return
+            }
+            statusText = "Created binary file for flashing ($sizeText)."
+            flashQuestion = "Flash config ($sizeText)?"
             isBusy = false
             if (!askToFlash()) {
                 statusText = "Flashing cancelled."
                 return
             }
             isBusy = true
-            statusText = "Flashing converter..."
+            statusText = "Flashing converter ($sizeText)..."
             tools.write(binary)
-            statusText = "Soarer's Converter flashed."
+            statusText = "Soarer's Converter flashed ($sizeText)."
         } catch (e: ConverterToolException) {
             statusText = e.message ?: "Flashing failed."
         } finally {

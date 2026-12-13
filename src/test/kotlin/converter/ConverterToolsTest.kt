@@ -70,4 +70,11 @@ class ConverterToolsTest {
             tools.toFile().setWritable(true)
         }
     }
+
+    @Test
+    fun `settings size excludes the binary header`() = runBlocking {
+        val bin = Files.createTempFile("cfg", ".scb")
+        Files.write(bin, ByteArray(139))
+        assertEquals(137L, sut().settingsSize(bin))
+    }
 }

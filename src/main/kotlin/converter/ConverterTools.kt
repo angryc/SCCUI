@@ -21,6 +21,10 @@ class ConverterToolException(message: String, val run: ToolRun? = null) : Except
  * [ConverterToolException] instead of carrying on with a missing or stale file. Temporary files go to
  * [workDir], never into the (possibly read-only) app resources folder.
  */
+/** Largest config the converter accepts, from scwr's "settings length check: max=1018" (docs/tools.html). */
+const val MAX_SETTINGS_BYTES = 1018L
+private const val BINARY_HEADER_BYTES = 2L
+
 class ConverterTools(
     private val toolsDir: Path,
     private val workDir: Path = Files.createTempDirectory("sccui"),
@@ -39,6 +43,12 @@ class ConverterTools(
         if (!Files.exists(bin)) throw ConverterToolException("scas did not create a binary.")
         return bin
     }
+
+    /**
+     * Size of the settings in a binary made by scas, as scwr counts it: the file minus its 2-byte header.
+     * The converter's EEPROM holds at most [MAX_SETTINGS_BYTES] of them.
+     */
+    suspend fun settingsSize(binary: Path): Long = withContext(Dispatchers.IO) { (Files.size(binary) - BINARY_HEADER_BYTES).coerceAtLeast(0) }
 
     /** Writes a binary config to the converter with scwr. */
     suspend fun write(binary: Path): ToolRun = requireOk(run("scwr", binary.toString()))

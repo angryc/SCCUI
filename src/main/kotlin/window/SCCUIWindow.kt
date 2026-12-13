@@ -127,7 +127,7 @@ fun SCCUIWindow(state: SCCUIWindowState) {
         if (state.flashDialog.isAwaiting) {
             YesNoCancelDialog(
                 title = "Soarer's Converter Config UI",
-                message = "Flash?",
+                message = state.flashQuestion,
                 onResult = { state.flashDialog.onResult(it) }
             )
         }
