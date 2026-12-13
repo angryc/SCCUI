@@ -67,12 +67,13 @@ jobs:
       - name: Test
         run: ./gradlew test --console=plain
 
-      - name: Upload test results
+      - name: Show failed tests
         if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-results-${{ matrix.platform }}
-          path: build/test-results/test/
+        shell: bash
+        run: |
+          for f in build/test-results/test/*.xml; do
+            grep -q '<failure' "$f" && sed -n '/<failure/,/<\/failure>/p' "$f" | head -60
+          done || true
 
       # The version goes in through the environment: PowerShell on Windows splits "-PappVersion=1.0.0".
       - name: Package
