@@ -17,6 +17,12 @@ import config.Config
 import config.ConfigItem
 import config.ConfigParser
 import config.ConfigWriter
+import config.ConfigValidator
+import config.Force
+import config.ScanSet
+import config.MacroCommandType
+import config.ArgKind
+import config.OnBreak
 import config.IfKeyboard
 import config.IfSelect
 import config.IfSet
@@ -71,7 +77,11 @@ data class Macro(
     var trigger: String,
     var metaTriggers: MutableList<MacroMetaTrigger>,
     var index: Int,
-    val actions: MutableList<MacroAction>
+    val actions: MutableList<MacroAction>,
+    /** Release all metas before the actions (CLEAR_META all), so held modifiers do not change them. */
+    var clearMetaFirst: Boolean = true,
+    /** onbreak norestoremeta: keep the metas as the macro left them when the key is released. */
+    var noRestoreMeta: Boolean = false,
 )
 data class MacroMetaTrigger(
     var pressed: Boolean,
@@ -80,9 +90,12 @@ data class MacroMetaTrigger(
 )
 
 data class MacroAction(
+    /** The command's value: a key for PRESS/MAKE/BREAK, metas, milliseconds, or a command for PUSH_META. */
     var keyName: String,
     var action: String,
-    var index: Int
+    var index: Int,
+    /** Run when the trigger key is released (onbreak) instead of when it is pressed. */
+    var onBreak: Boolean = false,
 )
 
 data class Actions(
@@ -175,13 +188,58 @@ class SCCUIWindowState(
     var issues by mutableStateOf<List<ParseIssue>>(emptyList())
         private set
 
-    /** Config items the UI cannot show yet. They are kept and written back unchanged. */
-    private var keptBefore: List<ConfigItem> = emptyList()
-    private var keptAfter: List<ConfigItem> = emptyList()
+    /** Config items outside the edited section, or that the UI cannot show. They are written back unchanged. */
+    private var keptItems: List<ConfigItem> = emptyList()
+    /** Where in [keptItems] the blocks of the edited section are written. */
+    private var insertAt: Int = 0
+    /** True when the edited select has no section in the file yet: it is appended with ifselect lines. */
+    private var appendSection: Boolean = false
     /** Remaps per layer for keys that are not on the selected keyboard. */
     private var keptRemaps: Map<Int, List<Remap>> = emptyMap()
-    /** Unconditional macros the macro editor cannot show yet (e.g. with DELAY or onbreak). */
-    private var keptMacros: List<config.Macro> = emptyList()
+
+    /** Warnings from [ConfigValidator] for the current config. */
+    var warnings by mutableStateOf<List<String>>(emptyList())
+        private set
+
+    /**
+     * The alternative config being edited: null is the base config (no ifselect condition),
+     * 1..7 is the section after `ifselect n`. A key mapped to SELECT_n switches section n on and off.
+     */
+    var selectScope by mutableStateOf<Int?>(null)
+        private set
+
+    fun selectScopeClicked(scope: Int?) {
+        if (scope == selectScope) return
+        val wasChanged = isChanged
+        val config = buildConfig()
+        selectScope = scope
+        loadConfig(config)
+        isChanged = wasChanged
+        layerButtonClicked(0)
+        statusText = if (scope == null) "Editing the base config, which is always active."
+        else "Editing alternative config $scope. It is active while SELECT_$scope is toggled on. Map a key to SELECT_$scope in the base config to switch it."
+    }
+
+    /** Scan code set forced with `force`, or null for auto-detection. */
+    val forceSet: ScanSet? get() = keptItems.filterIsInstance<Force>().firstOrNull()?.set
+
+    fun forceSetChosen(set: ScanSet?) {
+        val existing = keptItems.indexOfFirst { it is Force }
+        val list = keptItems.toMutableList()
+        if (existing >= 0) {
+            if (set == null) {
+                list.removeAt(existing)
+                if (insertAt > existing) insertAt--
+            } else {
+                list[existing] = (list[existing] as Force).copy(set = set)
+            }
+        } else if (set != null) {
+            list.add(0, Force(set))
+            insertAt++
+        }
+        keptItems = list
+        rebuildOutput()
+    }
 
     // read config from Soarer's Converter
     fun read() {
@@ -215,8 +273,34 @@ class SCCUIWindowState(
         }
     }
 
+    // ########### CONFIG TEXT #############
+
+    /** True while the config text window is open. */
+    var configTextOpen by mutableStateOf(false)
+        private set
+    var configTextDraft by mutableStateOf("")
+
+    fun openConfigText() {
+        if (!isInit) return
+        configTextDraft = output
+        configTextOpen = true
+    }
+
+    fun closeConfigText() {
+        configTextOpen = false
+    }
+
+    /** Takes the edited text as the new config. */
+    fun applyConfigText() {
+        val wasChanged = isChanged || configTextDraft != output
+        loadText(configTextDraft)
+        isChanged = wasChanged
+        configTextOpen = false
+        statusText = "Config text applied." + issueSummary()
+    }
+
     private fun issueSummary(): String = when (issues.size) {
-        0 -> ""
+        0 -> if (warnings.isEmpty()) "" else " ${warnings.size} hint(s), see View > Config text."
         1 -> " Warning in line ${issues[0].line}: ${issues[0].message}"
         else -> " ${issues.size} warnings, first in line ${issues[0].line}: ${issues[0].message}"
     }
@@ -228,35 +312,36 @@ class SCCUIWindowState(
         isChanged = false
     }
 
-    /** Fills the UI state from [config]. Everything the UI cannot show is kept for writing back. */
+    /** Fills the UI state from [config] for the current [selectScope]. Everything else is kept for writing back. */
     private fun loadConfig(config: Config) {
         isInit = true
+        warnings = ConfigValidator.validate(config)
         // reset UI state
         rows.forEach { row -> row.forEach { key -> for (l in key.mapTo.indices) key.mapTo[l] = null } }
         for (i in 1 until fnKey.size) fnKey[i] = ""
         layerKey.forEach { for (i in it.indices) it[i] = 0 }
         macros.clear()
 
-        val before = mutableListOf<ConfigItem>()
-        val after = mutableListOf<ConfigItem>()
+        val kept = mutableListOf<ConfigItem>()
+        var firstHandled = -1
+        var firstCondition = -1
+        var sectionStart = -1
         val remapsOffKeyboard = mutableMapOf<Int, MutableList<Remap>>()
-        val otherMacros = mutableListOf<config.Macro>()
-        var selectCondition = false
+        val uiMacros = mutableListOf<config.Macro>()
+        var select: Int? = null
         var setCondition = false
         var keyboardCondition = false
-        var seenCondition = false
-        val uiMacros = mutableListOf<config.Macro>()
 
         for (item in config.items) {
             when (item) {
-                is IfSelect -> selectCondition = item.select != null
+                is IfSelect -> select = item.select?.takeIf { it != 0 } // select 0 is always active
                 is IfSet -> setCondition = item.sets.isNotEmpty()
                 is IfKeyboard -> keyboardCondition = item.keyboardId != null
                 else -> {}
             }
-            if (item is IfSelect || item is IfSet || item is IfKeyboard) seenCondition = true
-            val conditional = selectCondition || setCondition || keyboardCondition
-            val handled = !conditional && when (item) {
+            if ((item is IfSelect || item is IfSet || item is IfKeyboard) && firstCondition < 0) firstCondition = kept.size
+            val inScope = select == selectScope && !setCondition && !keyboardCondition
+            val handled = inScope && when (item) {
                 is RemapBlock -> {
                     item.remaps.forEach { remap ->
                         if (remap.to.startsWith("FN") && item.effectiveLayer == 0) {
@@ -279,19 +364,32 @@ class SCCUIWindowState(
                     true
                 }
                 is MacroBlock -> {
-                    item.macros.forEach { if (isEditable(it)) uiMacros += it else otherMacros += it }
+                    uiMacros += item.macros
                     true
                 }
                 else -> false
             }
-            if (!handled) {
-                if (seenCondition) after += item else before += item
+            if (handled) {
+                if (firstHandled < 0) firstHandled = kept.size
+            } else {
+                kept += item
+                if (item is IfSelect && item.select == selectScope && selectScope != null && !setCondition && !keyboardCondition && sectionStart < 0) {
+                    sectionStart = kept.size
+                }
             }
         }
-        keptBefore = before
-        keptAfter = after
+        keptItems = kept
         keptRemaps = remapsOffKeyboard
-        keptMacros = otherMacros
+        appendSection = false
+        insertAt = when {
+            firstHandled >= 0 -> firstHandled
+            selectScope == null -> if (firstCondition >= 0) firstCondition else kept.size
+            sectionStart >= 0 -> sectionStart
+            else -> {
+                appendSection = true
+                kept.size
+            }
+        }
 
         uiMacros.forEachIndexed { index, m -> macros.add(toUiMacro(m, index)) }
         layer = 0
@@ -299,48 +397,57 @@ class SCCUIWindowState(
         rebuildOutput()
     }
 
-    /** The macro editor handles PRESS/MAKE/BREAK actions on make, after an optional CLEAR_META all. */
-    private fun isEditable(macro: config.Macro): Boolean {
-        if (macro.onBreak != null) return false
-        val commands = dropLeadingClearMeta(macro.commands)
-        if (commands.any { it.name !in listOf("PRESS", "MAKE", "BREAK") || it.args.size != 1 }) return false
-        return macro.metas.groupBy { it.meta }.values.all { list -> list.size == 1 || (list.size == 2 && list[0].side != list[1].side && list.none { it.side == Side.ANY }) }
-    }
-
-    private fun dropLeadingClearMeta(commands: List<MacroCommand>): List<MacroCommand> =
-        if (commands.firstOrNull()?.let { it.name == "CLEAR_META" && it.args.map(String::lowercase) == listOf("all") } == true) commands.drop(1) else commands
-
     private fun toUiMacro(m: config.Macro, index: Int): Macro {
         val metas = m.metas.map { MacroMetaTrigger(it.pressed, it.side.prefix, it.meta.name) }.toMutableList()
-        val actions = dropLeadingClearMeta(m.commands).mapIndexed { i, c -> MacroAction(c.args[0].uppercase(), c.name, i) }.toMutableList()
-        return Macro(m.comment?.takeIf { it.isNotBlank() } ?: m.trigger, m.trigger, metas, index, actions)
+        val first = m.commands.firstOrNull()
+        val clearFirst = first != null && first.name == "CLEAR_META" && first.args.map(String::lowercase) == listOf("all")
+        val make = if (clearFirst) m.commands.drop(1) else m.commands
+        val actions = (make.map { it to false } + m.onBreak?.commands.orEmpty().map { it to true })
+            .mapIndexed { i, (c, onBreak) -> MacroAction(c.args.joinToString(" "), c.name, i, onBreak) }
+            .toMutableList()
+        return Macro(
+            m.comment?.takeIf { it.isNotBlank() } ?: m.trigger, m.trigger, metas, index, actions,
+            clearMetaFirst = clearFirst, noRestoreMeta = m.onBreak?.noRestoreMeta ?: false,
+        )
     }
 
     private fun fromUiMacro(m: Macro): config.Macro {
         val metas = m.metaTriggers.filter { it.keyName != "" }.map { t ->
             MetaMatch(Meta.valueOf(t.keyName), when (t.leftRight) { "L" -> Side.LEFT; "R" -> Side.RIGHT; else -> Side.ANY }, t.pressed)
         }
-        val commands = listOf(MacroCommand("CLEAR_META", listOf("all"))) +
-            m.actions.filter { it.action != "" && it.keyName != "" }.map { MacroCommand(it.action, listOf(it.keyName)) }
-        return config.Macro(m.trigger, metas, commands, comment = m.name)
+        fun command(a: MacroAction) = MacroCommand(a.action, a.keyName.trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
+        val valid = m.actions.filter { a ->
+            val type = MacroCommandType.find(a.action)
+            a.action != "" && (type?.argKind == ArgKind.NONE || type?.argKind == ArgKind.COMMAND || a.keyName.isNotBlank())
+        }
+        val make = (if (m.clearMetaFirst) listOf(MacroCommand("CLEAR_META", listOf("all"))) else emptyList()) +
+            valid.filter { !it.onBreak }.map(::command)
+        val release = valid.filter { it.onBreak }.map(::command)
+        val onBreak = if (release.isNotEmpty() || m.noRestoreMeta) OnBreak(m.noRestoreMeta, release) else null
+        return config.Macro(m.trigger, metas, make, onBreak, comment = m.name)
     }
 
     /** Builds the config model from the UI state plus everything that was kept from the loaded config. */
     fun buildConfig(): Config {
-        val items = mutableListOf<ConfigItem>()
-        items += keptBefore
+        val blocks = mutableListOf<ConfigItem>()
         val layerEntries = layerKey.mapIndexedNotNull { l, keys ->
             val fns = keys.filter { it != 0 }.map { "FN$it" }
             if (l == 0 || fns.isEmpty()) null else LayerEntry(fns, l)
         }
-        if (layerEntries.isNotEmpty()) items += LayerBlock(layerEntries)
+        if (layerEntries.isNotEmpty()) blocks += LayerBlock(layerEntries)
         for (l in 0 until remapblockLayers) {
             val remaps = rows.flatten().mapNotNull { key -> key.mapTo.getOrNull(l)?.let { Remap(key.name, it) } } + keptRemaps[l].orEmpty()
-            if (remaps.isNotEmpty()) items += RemapBlock(if (l == 0) null else l, remaps)
+            if (remaps.isNotEmpty()) blocks += RemapBlock(if (l == 0) null else l, remaps)
         }
-        val allMacros = macros.filter { it.trigger != "" }.map(::fromUiMacro) + keptMacros
-        if (allMacros.isNotEmpty()) items += MacroBlock(allMacros)
-        items += keptAfter
+        val allMacros = macros.filter { it.trigger != "" }.map(::fromUiMacro)
+        if (allMacros.isNotEmpty()) blocks += MacroBlock(allMacros)
+
+        val items = keptItems.toMutableList()
+        if (appendSection && blocks.isNotEmpty()) {
+            blocks.add(0, IfSelect(selectScope))
+            blocks += IfSelect(null)
+        }
+        items.addAll(insertAt.coerceAtMost(items.size), blocks)
         return Config(items)
     }
 
@@ -502,7 +609,10 @@ class SCCUIWindowState(
 
     // master data
     var metaTriggerChoices = listOf("Left pressed", "Left pressed, Right not pressed", "Left and Right pressed", "Right pressed", "Right pressed and Left not pressed", "Left and Right not pressed", "Left not pressed", "Right not pressed", "Any pressed", "Any not pressed", "")
-    val actions = listOf(Actions("PRESS", "Press down & let go"), Actions("MAKE", "Press down & hold"), Actions("BREAK", "Let go"))
+    val actions = listOf(Actions("PRESS", "Press down & let go"), Actions("MAKE", "Press down & hold"), Actions("BREAK", "Let go")) +
+        MacroCommandType.entries.filter { it.argKind != ArgKind.HID }.map { Actions(it.name, "${it.name}: ${it.description}") }
+
+    fun actionArgKind(action: String): ArgKind? = MacroCommandType.find(action)?.argKind
 
     var macroButtonColor by mutableStateOf(inactiveButtonColor)
     var macroButtonTextColor by mutableStateOf(inactiveButtonTextColor)
@@ -530,6 +640,9 @@ class SCCUIWindowState(
     var actionDescriptionTemp = mutableStateListOf("")
     var actionKeyTemp = mutableStateListOf("")
     var actionKeyDescriptionTemp = mutableStateListOf("")
+    var actionOnBreakTemp = mutableStateListOf(false)
+    var clearMetaFirstTemp by mutableStateOf(true)
+    var noRestoreMetaTemp by mutableStateOf(false)
 
 
     fun macrolistClicked (macro: Macro) {
@@ -599,45 +712,40 @@ class SCCUIWindowState(
         }
 
         //Actions
-        for (i in 0 until macro.actions.size) {
-            if (i < actionTemp.size) {
-                actionTemp[i] = macro.actions[i].action
-            } else {
-                actionTemp.add(macro.actions[i].action)
-                mExpandedAction.add(false)
-                mTextFieldSizeAction.add(Size.Zero)
-            }
-            val actionIndex = actions.indexOfFirst { actions -> actions.action == macro.actions[i].action }
-            if (actionIndex != -1 && i < actionDescriptionTemp.size) {
-                actionDescriptionTemp[i] = actions[actionIndex].description
-            } else if (actionIndex != -1 && i >= actionDescriptionTemp.size) {
-                actionDescriptionTemp.add(actions[actionIndex].description)
-            } else if (actionIndex == -1 && i < actionDescriptionTemp.size) {
-                actionDescriptionTemp[i] = ""
-            } else {
-                actionDescriptionTemp.add("")
-            }
-            if (i < actionKeyTemp.size) {
-                actionKeyTemp[i] = macro.actions[i].keyName
-            } else {
-                actionKeyTemp.add(macro.actions[i].keyName)
-                mExpandedActionKey.add(false)
-                mTextFieldSizeActionKey.add(Size.Zero)
-            }
-            val actionKeyIndex = mappingKeys.indexOfFirst { mappingskeys -> mappingskeys.name == macro.actions[i].keyName }
-            if (actionKeyIndex != -1 && i < actionKeyDescriptionTemp.size) {
-                actionKeyDescriptionTemp[i] =
-                    mappingKeys[actionKeyIndex].description
-            } else if (actionKeyIndex != -1 && i >= actionKeyDescriptionTemp.size) {
-                actionKeyDescriptionTemp.add(mappingKeys[actionKeyIndex].description)
-            } else if (actionKeyIndex == -1 && i < actionKeyDescriptionTemp.size) {
-                actionKeyDescriptionTemp[i] = ""
-            } else { actionKeyDescriptionTemp.add("") }
+        clearMetaFirstTemp = macro.clearMetaFirst
+        noRestoreMetaTemp = macro.noRestoreMeta
+        actionTemp.clear(); actionDescriptionTemp.clear(); actionKeyTemp.clear(); actionKeyDescriptionTemp.clear(); actionOnBreakTemp.clear()
+        macro.actions.forEach { a ->
+            actionTemp.add(a.action)
+            actionDescriptionTemp.add(actions.firstOrNull { it.action == a.action }?.description ?: a.action)
+            actionKeyTemp.add(a.keyName)
+            actionKeyDescriptionTemp.add(
+                if (actionArgKind(a.action) == ArgKind.HID) mappingKeys.firstOrNull { it.name == a.keyName }?.description ?: a.keyName
+                else a.keyName
+            )
+            actionOnBreakTemp.add(a.onBreak)
         }
-        // delete not needed temp variables - this is important because they get persisted otherwise!
-        if (actionTemp.size > macro.actions.size) {
-            actionTemp.removeRange(macro.actions.size - 1, actionTemp.size - 1)
-        }
+        while (mExpandedAction.size < macro.actions.size) mExpandedAction.add(false)
+        while (mTextFieldSizeAction.size < macro.actions.size) mTextFieldSizeAction.add(Size.Zero)
+        while (mExpandedActionKey.size < macro.actions.size) mExpandedActionKey.add(false)
+        while (mTextFieldSizeActionKey.size < macro.actions.size) mTextFieldSizeActionKey.add(Size.Zero)
+    }
+
+    /** Moves action [from] to [to] in all temp lists. */
+    fun swapActions(from: Int, to: Int) {
+        listOf(actionTemp, actionDescriptionTemp, actionKeyTemp, actionKeyDescriptionTemp).forEach { java.util.Collections.swap(it, from, to) }
+        java.util.Collections.swap(actionOnBreakTemp, from, to)
+    }
+
+    fun removeAction(index: Int) {
+        if (index !in actionTemp.indices) return
+        actionTemp.removeAt(index); actionDescriptionTemp.removeAt(index); actionKeyTemp.removeAt(index)
+        actionKeyDescriptionTemp.removeAt(index); actionOnBreakTemp.removeAt(index)
+        val actionsList = macros[selectedMacro].actions
+        if (actionsList.isNotEmpty()) actionsList.removeAt(actionsList.size - 1)
+        actionsList.forEachIndexed { i, a -> a.index = i }
+        macroMode = false
+        macroMode = true
     }
 
     fun addActionButtonClicked () {
@@ -647,6 +755,7 @@ class SCCUIWindowState(
         actionDescriptionTemp.add("")
         actionKeyTemp.add("")
         actionKeyDescriptionTemp.add("")
+        actionOnBreakTemp.add(false)
         mExpandedAction.add(false)
         mTextFieldSizeAction.add(Size.Zero)
         mExpandedActionKey.add(false)
@@ -714,8 +823,10 @@ class SCCUIWindowState(
             }
             macros[selectedMacro].actions.clear()
             for (i in 0 until actionTemp.size) {
-                macros[selectedMacro].actions.add(MacroAction(actionKeyTemp[i], actionTemp[i], i))
+                macros[selectedMacro].actions.add(MacroAction(actionKeyTemp[i], actionTemp[i], i, actionOnBreakTemp.getOrElse(i) { false }))
             }
+            macros[selectedMacro].clearMetaFirst = clearMetaFirstTemp
+            macros[selectedMacro].noRestoreMeta = noRestoreMetaTemp
             statusText = "Macro saved."
         } else {
             statusText = "Please fill all fields before you save."

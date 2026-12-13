@@ -95,3 +95,101 @@ class WindowStateConfigTest {
             ConfigParser.parse(state.output).config.itemsOf<RemapBlock>().flatMap { it.remaps }.toSet())
     }
 }
+
+class WindowStateScopeTest {
+    private val text = """
+        remapblock
+          SCROLL_LOCK SELECT_1
+        endblock
+        macroblock
+          macro F3 -SHIFT
+            MAKE LCTRL
+            DELAY 20
+          onbreak norestoremeta
+            BREAK LCTRL
+          endmacro
+        endblock
+        ifselect 1
+        remapblock
+          A B
+        endblock
+        ifselect any
+    """.trimIndent()
+
+    private fun open(): SCCUIWindowState {
+        val file = Files.createTempFile("cfg", ".sc")
+        Files.writeString(file, text)
+        val state = SCCUIWindowState(SCCUIApplicationState(), file) {}
+        state.readSettings()
+        state.keyboard = 4
+        state.initKeyboard(4)
+        state.run()
+        return state
+    }
+
+    private fun mapKey(state: SCCUIWindowState, name: String, to: String) {
+        val r = state.rows.indexOfFirst { row -> row.any { it.name == name } }
+        state.rowTemp = r
+        state.columnTemp = state.rows[r].indexOfFirst { it.name == name }
+        state.mapToTemp = to
+        state.applyMapToButtonPressed()
+    }
+
+    @Test
+    fun `macro with onbreak survives the UI unchanged`() {
+        val state = open()
+        val macro = ConfigParser.parse(state.output).config.itemsOf<MacroBlock>().single().macros.single()
+        assertEquals(listOf("MAKE", "DELAY"), macro.commands.map { it.name })
+        assertEquals(true, macro.onBreak?.noRestoreMeta)
+        assertEquals(listOf("BREAK"), macro.onBreak?.commands?.map { it.name })
+    }
+
+    @Test
+    fun `editing an existing select section`() {
+        val state = open()
+        state.selectScopeClicked(1)
+        // The UI shows the section's remap A -> B
+        val a = state.rows.flatten().first { it.name == "A" }
+        assertEquals("B", a.mapTo[0])
+        mapKey(state, "C", "D")
+        state.selectScopeClicked(null)
+        val config = ConfigParser.parse(state.output).config
+        val sectionBlocks = config.items.dropWhile { it != IfSelect(1) }.takeWhile { it != IfSelect(null) }.filterIsInstance<RemapBlock>()
+        assertEquals(setOf("A" to "B", "C" to "D"), sectionBlocks.flatMap { it.remaps }.map { it.from to it.to }.toSet())
+        // base config still has SCROLL_LOCK -> SELECT_1 and no A -> B
+        val base = config.items.takeWhile { it !is IfSelect }.filterIsInstance<RemapBlock>().flatMap { it.remaps }
+        assertEquals(listOf("SCROLL_LOCK" to "SELECT_1"), base.map { it.from to it.to })
+        assertTrue(state.isChanged)
+    }
+
+    @Test
+    fun `new select section is appended`() {
+        val state = open()
+        state.selectScopeClicked(3)
+        mapKey(state, "Q", "W")
+        val items = ConfigParser.parse(state.output).config.items
+        val i = items.indexOf(IfSelect(3))
+        assertTrue(i > 0, state.output)
+        assertEquals("Q" to "W", (items[i + 1] as RemapBlock).remaps.single().let { it.from to it.to })
+        assertEquals(IfSelect(null), items[i + 2])
+    }
+
+    @Test
+    fun `force set can be chosen and removed`() {
+        val state = open()
+        state.forceSetChosen(config.ScanSet.SET3)
+        assertTrue(state.output.startsWith("force set3\r\n"), state.output)
+        state.forceSetChosen(null)
+        assertTrue(!state.output.contains("force"), state.output)
+    }
+
+    @Test
+    fun `config text can be applied`() {
+        val state = open()
+        state.openConfigText()
+        state.configTextDraft = state.configTextDraft.replace("SCROLL_LOCK SELECT_1", "SCROLL_LOCK SELECT_1\r\n  ESC GRAVE")
+        state.applyConfigText()
+        assertTrue(state.output.contains("ESC GRAVE"), state.output)
+        assertTrue(state.isChanged)
+    }
+}

@@ -26,6 +26,8 @@ import androidx.compose.ui.window.PopupProperties
 import common.LocalAppResources
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import config.ArgKind
+import config.ScanSet
 import util.FileDialog
 import util.YesNoCancelDialog
 import java.util.*
@@ -61,6 +63,7 @@ fun SCCUIWindow(state: SCCUIWindowState) {
                         if (state.keyboard != 0) {
                             readButton(state)
                             settingsCheckboxes(state)
+                            forceSetDropdown(state)
                         }
                     }
                     if (state.keyboard != 0) {
@@ -81,6 +84,10 @@ fun SCCUIWindow(state: SCCUIWindowState) {
             drawStatusbar(state)
         }
 
+
+        if (state.configTextOpen) {
+            ConfigTextWindow(state)
+        }
 
         if (state.openDialog.isAwaiting) {
             FileDialog(
@@ -134,6 +141,15 @@ fun SCCUIWindow(state: SCCUIWindowState) {
 @Composable
 fun navigationMenu(state: SCCUIWindowState) {
 //UI elements for switching layers and selecting layer keys
+    if (state.checkedConfigState) {
+        Box(modifier = Modifier.border(2.dp, state.borderColor).padding(10.dp).fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Config: ", color = state.textColor, fontFamily = state.oldFont)
+                scopeButton(state, null, "Base")
+                for (i in 1..7) scopeButton(state, i, "Select $i")
+            }
+        }
+    }
     if (state.checkedLayerState || state.checkedMacroState) {
         Box(modifier = Modifier.border(2.dp, state.borderColor).padding(10.dp)) {
             Column {
@@ -158,6 +174,51 @@ fun navigationMenu(state: SCCUIWindowState) {
                 }
             }
 
+        }
+    }
+}
+
+@Composable
+private fun scopeButton(state: SCCUIWindowState, scope: Int?, label: String) {
+    val active = state.selectScope == scope
+    Button(
+        onClick = {
+            state.macroMode = false
+            state.macroButtonColor = state.inactiveButtonColor
+            state.macroButtonTextColor = state.inactiveButtonTextColor
+            for (i in 0..8) {
+                state.layerButtonColor[i] = if (i == 0) state.activeButtonColor else state.inactiveButtonColor
+                state.layerButtonTextColor[i] = if (i == 0) state.activeButtonTextColor else state.inactiveButtonTextColor
+            }
+            state.selectScopeClicked(scope)
+        },
+        shape = RectangleShape,
+        elevation = ButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+        colors = ButtonDefaults.buttonColors(if (active) state.activeButtonColor else state.inactiveButtonColor)
+    ) { Text(label, fontFamily = state.oldFont, color = if (active) state.activeButtonTextColor else state.inactiveButtonTextColor) }
+}
+
+@Composable
+private fun forceSetDropdown(state: SCCUIWindowState) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier = Modifier.padding(20.dp, 10.dp)) {
+        Button(
+            onClick = { expanded = true },
+            shape = RectangleShape,
+            elevation = ButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+            colors = ButtonDefaults.buttonColors(state.activeButtonColor)
+        ) {
+            Text("Scan set: " + (state.forceSet?.keyword ?: "auto"), fontFamily = state.oldFont, color = state.activeButtonTextColor)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            (listOf<ScanSet?>(null) + ScanSet.entries).forEach { set ->
+                DropdownMenuItem(onClick = {
+                    state.forceSetChosen(set)
+                    expanded = false
+                }) {
+                    Text(set?.keyword ?: "auto (recommended)", fontFamily = state.oldFont)
+                }
+            }
         }
     }
 }
@@ -206,7 +267,7 @@ private fun settingsCheckboxes(state: SCCUIWindowState) {
             uncheckedColor = state.borderColor,
         )
     )
-    Text(text = "Show Alternative Configs (not yet implemented)", color = state.textColor, fontFamily = state.oldFont, modifier = Modifier.padding(0.dp, 18.dp))
+    Text(text = "Show Alternative Configs", color = state.textColor, fontFamily = state.oldFont, modifier = Modifier.padding(0.dp, 18.dp))
 
     Checkbox(
         checked = state.checkedLayerState,
@@ -539,11 +600,20 @@ private fun editMacro(state: SCCUIWindowState) {
             metaTriggerDropDown(state, "ALT")
             metaTriggerDropDown(state, "WIN/COMMAND")
         }
-        //macro actions (action, key)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            labeledCheckbox(state, "Release all modifiers first", state.clearMetaFirstTemp) { state.clearMetaFirstTemp = it }
+            labeledCheckbox(state, "Keep modifiers after release (norestoremeta)", state.noRestoreMetaTemp) { state.noRestoreMetaTemp = it }
+        }
+        //macro actions (action, value)
         state.macros[state.selectedMacro].actions.forEach() {
-            Row {
+            if (it.index < state.actionTemp.size) Row(verticalAlignment = Alignment.CenterVertically) {
                 actionDropdown(state, it.index)
-                actionKeyDropdown(state, it.index)
+                when (state.actionArgKind(state.actionTemp[it.index])) {
+                    ArgKind.HID, null -> actionKeyDropdown(state, it.index)
+                    ArgKind.NONE -> Spacer(Modifier.width(300.dp))
+                    else -> actionValueField(state, it.index)
+                }
+                onBreakToggle(state, it.index)
                 actionOrderButtons(state, it.index)
             }
         }
@@ -555,14 +625,20 @@ private fun editMacro(state: SCCUIWindowState) {
 }
 @Composable
 private fun actionOrderButtons(state: SCCUIWindowState, index: Int) {
+    Button(
+        modifier = Modifier.padding(10.dp),
+        onClick = { state.removeAction(index) },
+        shape = RectangleShape,
+        elevation = ButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+        colors = ButtonDefaults.buttonColors(state.activeButtonColor)
+    ) {
+        Text(text = "x", fontFamily = FontFamily.Default, color = state.activeButtonTextColor, fontSize = 20.sp)
+    }
     if (index > 0 && state.actionTemp.size > 1) {
         Button(
             modifier = Modifier.padding(10.dp),
             onClick = {
-                Collections.swap(state.actionTemp, index, index - 1)
-                Collections.swap(state.actionDescriptionTemp, index, index - 1)
-                Collections.swap(state.actionKeyTemp, index, index - 1)
-                Collections.swap(state.actionKeyDescriptionTemp, index, index - 1)
+                state.swapActions(index, index - 1)
             },
             shape = RectangleShape,
             elevation = ButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
@@ -577,10 +653,7 @@ private fun actionOrderButtons(state: SCCUIWindowState, index: Int) {
         Button(
             modifier = Modifier.padding(10.dp),
             onClick = {
-                Collections.swap(state.actionTemp, index, index + 1)
-                Collections.swap(state.actionDescriptionTemp, index, index + 1)
-                Collections.swap(state.actionKeyTemp, index, index + 1)
-                Collections.swap(state.actionKeyDescriptionTemp, index, index + 1)
+                state.swapActions(index, index + 1)
             },
             shape = RectangleShape,
             elevation = ButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
@@ -592,6 +665,57 @@ private fun actionOrderButtons(state: SCCUIWindowState, index: Int) {
         }
     }
 }
+@Composable
+private fun labeledCheckbox(state: SCCUIWindowState, label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Checkbox(
+        checked = checked,
+        onCheckedChange = onChange,
+        colors = CheckboxDefaults.colors(checkedColor = state.backgroundColor, uncheckedColor = state.borderColor)
+    )
+    Text(text = label, color = state.textColor, fontFamily = state.oldFont, modifier = Modifier.padding(end = 20.dp))
+}
+
+@Composable
+private fun onBreakToggle(state: SCCUIWindowState, index: Int) {
+    val onBreak = state.actionOnBreakTemp.getOrElse(index) { false }
+    Button(
+        modifier = Modifier.padding(10.dp).width(130.dp),
+        onClick = { state.actionOnBreakTemp[index] = !onBreak },
+        shape = RectangleShape,
+        elevation = ButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+        colors = ButtonDefaults.buttonColors(if (onBreak) state.activeButtonColor else state.inactiveButtonColor)
+    ) {
+        Text(
+            if (onBreak) "on release" else "on press",
+            fontFamily = state.oldFont,
+            color = if (onBreak) state.activeButtonTextColor else state.textColor
+        )
+    }
+}
+
+@Composable
+private fun actionValueField(state: SCCUIWindowState, index: Int) {
+    val hint = when (state.actionArgKind(state.actionTemp[index])) {
+        ArgKind.METAS -> "Modifiers, e.g. lshift ctrl or all"
+        ArgKind.MILLISECONDS -> "Milliseconds"
+        ArgKind.COMMAND -> "Command, e.g. CLEAR_META all"
+        else -> "Value"
+    }
+    Box {
+        OutlinedTextField(
+            value = state.actionKeyTemp[index],
+            onValueChange = {
+                state.actionKeyTemp[index] = it
+                state.actionKeyDescriptionTemp[index] = it
+            },
+            singleLine = true,
+            placeholder = { Text(hint, fontFamily = state.oldFont, color = Color.Gray) },
+            textStyle = TextStyle(color = state.textColor, fontFamily = state.oldFont, textAlign = TextAlign.Center),
+            modifier = Modifier.padding(10.dp).width(300.dp).border(2.dp, state.borderColor, RectangleShape),
+        )
+    }
+}
+
 @Composable
 private fun saveMacroButton(state: SCCUIWindowState) {
     Box (modifier = Modifier.padding(0.dp, 10.dp)) {
@@ -1292,6 +1416,9 @@ fun drawStatusbar(state: SCCUIWindowState) {
             Item("Save", onClick = { save() }, enabled = state.isChanged || state.path == null)
             Separator()
             Item("Exit", onClick = { exit() })
+        }
+        Menu("View") {
+            Item("Config text...", onClick = { state.openConfigText() })
         }
 /*
         Menu("Settings") {
