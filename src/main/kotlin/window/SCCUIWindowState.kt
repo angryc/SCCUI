@@ -190,7 +190,7 @@ class SCCUIWindowState(
         private set
 
     /** Config items outside the edited section, or that the UI cannot show. They are written back unchanged. */
-    private var keptItems: List<ConfigItem> = emptyList()
+    private var keptItems: List<ConfigItem> by mutableStateOf(emptyList())
     /** Where in [keptItems] the blocks of the edited section are written. */
     private var insertAt: Int = 0
     /** True when the edited select has no section in the file yet: it is appended with ifselect lines. */

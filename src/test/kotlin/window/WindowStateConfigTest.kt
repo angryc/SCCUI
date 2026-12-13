@@ -208,4 +208,14 @@ class WindowStateRedrawTest {
         assertTrue(state.configVersion > before)
         assertEquals("B", state.rows.flatten().first { it.name == "A" }.mapTo[0])
     }
+
+    @Test
+    fun `force set is read from the config`() {
+        val file = Files.createTempFile("cfg", ".sc")
+        Files.writeString(file, "force set2\nremapblock\n  A B\nendblock\n")
+        val state = SCCUIWindowState(SCCUIApplicationState(), file) {}
+        state.readSettings()
+        state.run()
+        assertEquals(config.ScanSet.SET2, state.forceSet)
+    }
 }
