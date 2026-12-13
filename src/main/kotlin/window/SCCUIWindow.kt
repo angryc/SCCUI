@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.window.*
+import androidx.compose.ui.window.PopupProperties
 import common.LocalAppResources
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -314,7 +315,7 @@ private fun triggerKeyDropdown(state: SCCUIWindowState){
             // Create a drop-down menu with list of keys,
             // when clicked, set the Text Field text as the key selected
             DropdownMenu(
-                focusable = false,
+                properties = PopupProperties(focusable = false),
                 expanded = state.mExpanded[no],
                 onDismissRequest = { state.mExpanded[no] = false },
                 modifier = Modifier.width(with(LocalDensity.current) { state.mTextFieldSize[no].width.toDp() })
@@ -377,7 +378,7 @@ private fun metaTriggerDropDown(state: SCCUIWindowState, keyName: String) {
             // Create a drop-down menu with list of keys,
             // when clicked, set the Text Field text as the key selected
             DropdownMenu(
-                focusable = false,
+                properties = PopupProperties(focusable = false),
                 expanded = state.mExpandedMetaTrigger[index],
                 onDismissRequest = { state.mExpandedMetaTrigger[index] = false },
                 modifier = Modifier.width(with(LocalDensity.current) { state.mTextFieldSizeMetaTrigger[index].width.toDp() })
@@ -444,7 +445,7 @@ private fun layerKeyDropDown(state: SCCUIWindowState, index: Int, layerKeyNo: In
             // Create a drop-down menu with list of keys,
             // when clicked, set the Text Field text as the key selected
             DropdownMenu(
-                focusable = false,
+                properties = PopupProperties(focusable = false),
                 expanded = state.mExpanded[index],
                 onDismissRequest = { state.mExpanded[index] = false },
                 modifier = Modifier.width(with(LocalDensity.current) { state.mTextFieldSize[index].width.toDp() })
@@ -652,7 +653,7 @@ private fun actionDropdown(state: SCCUIWindowState, macroActionNumber: Int) {
             // Create a drop-down menu with list of keys,
             // when clicked, set the Text Field text as the key selected
             DropdownMenu(
-                focusable = false,
+                properties = PopupProperties(focusable = false),
                 expanded = state.mExpandedAction[macroActionNumber],
                 onDismissRequest = { state.mExpandedAction[macroActionNumber] = false },
                 modifier = Modifier.width(with(LocalDensity.current) { state.mTextFieldSizeAction[macroActionNumber].width.toDp() })
@@ -729,7 +730,7 @@ private fun actionKeyDropdown(state: SCCUIWindowState, macroActionNumber: Int){
             // Create a drop-down menu with list of keys,
             // when clicked, set the Text Field text as the key selected
             DropdownMenu(
-                focusable = false,
+                properties = PopupProperties(focusable = false),
                 expanded = state.mExpandedActionKey[macroActionNumber],
                 onDismissRequest = { state.mExpandedActionKey[macroActionNumber] = false },
                 modifier = Modifier.width(with(LocalDensity.current) { state.mTextFieldSizeActionKey[macroActionNumber].width.toDp() })
@@ -1050,7 +1051,7 @@ private fun mapToDropDown(state: SCCUIWindowState){
             // Create a drop-down menu with list of keys,
             // when clicked, set the Text Field text as the key selected
             DropdownMenu(
-                focusable = false,
+                properties = PopupProperties(focusable = false),
                 expanded = state.mExpanded[no],
                 onDismissRequest = { state.mExpanded[no] = false },
                 modifier = Modifier.width(with(LocalDensity.current) { state.mTextFieldSize[no].width.toDp() })
@@ -1118,7 +1119,7 @@ private fun keyboardDropDown(state: SCCUIWindowState) {
         // Create a drop-down menu with list of keys,
         // when clicked, set the Text Field text as the key selected
         DropdownMenu(
-            focusable = false,
+            properties = PopupProperties(focusable = false),
             expanded = state.mExpanded[no],
             onDismissRequest = { state.mExpanded[no] = false },
             modifier = Modifier.width(with(LocalDensity.current) { state.mTextFieldSize[no].width.toDp() })
