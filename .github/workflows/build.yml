@@ -48,18 +48,21 @@ jobs:
         shell: bash
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            echo "args=-PappVersion=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
             echo "label=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           else
-            echo "args=" >> "$GITHUB_OUTPUT"
+            echo "version=" >> "$GITHUB_OUTPUT"
             echo "label=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Test
         run: ./gradlew test --console=plain
 
+      # The version goes in through the environment: PowerShell on Windows splits "-PappVersion=1.0.0".
       - name: Package
-        run: ./gradlew ${{ matrix.task }} ${{ steps.version.outputs.args }} --console=plain
+        env:
+          ORG_GRADLE_PROJECT_appVersion: ${{ steps.version.outputs.version }}
+        run: ./gradlew ${{ matrix.task }} --console=plain
 
       # Give each installer a unique name, e.g. SCCUI-v1.0.0-beta13-macos-x64.dmg
       - name: Rename installer
