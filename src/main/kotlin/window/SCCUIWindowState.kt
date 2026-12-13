@@ -454,9 +454,17 @@ class SCCUIWindowState(
 
     private val remapblockLayers = 9
 
+    /**
+     * Increased whenever the config changes. Key mappings live in plain lists that Compose does not
+     * observe, so the keyboard reads this to redraw after a config is read, opened or edited.
+     */
+    var configVersion by mutableStateOf(0)
+        private set
+
     private fun rebuildOutput() {
         if (!isInit) return
         output = ConfigWriter.write(buildConfig())
+        configVersion++
     }
 
 

@@ -193,3 +193,19 @@ class WindowStateScopeTest {
         assertTrue(state.isChanged)
     }
 }
+
+class WindowStateRedrawTest {
+    @Test
+    fun `loading a config signals a redraw`() {
+        val file = Files.createTempFile("cfg", ".sc")
+        Files.writeString(file, "remapblock\n  A B\nendblock\n")
+        val state = SCCUIWindowState(SCCUIApplicationState(), file) {}
+        state.readSettings()
+        state.keyboard = 4
+        state.initKeyboard(4)
+        val before = state.configVersion
+        state.run()
+        assertTrue(state.configVersion > before)
+        assertEquals("B", state.rows.flatten().first { it.name == "A" }.mapTo[0])
+    }
+}

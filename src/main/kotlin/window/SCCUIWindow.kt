@@ -1026,6 +1026,8 @@ private fun keyboard(state: SCCUIWindowState) {
     var t = 0
     var c = 0
 
+    // Redraw all keys when the config changes (e.g. after reading the converter).
+    key(state.configVersion) {
     Box(
         modifier = Modifier.padding(10.dp)
         //.border(2.dp, Color.LightGray, RectangleShape)
@@ -1103,6 +1105,7 @@ private fun keyboard(state: SCCUIWindowState) {
             c = 0
         }
         t = 0
+    }
     }
 }
 @Composable
