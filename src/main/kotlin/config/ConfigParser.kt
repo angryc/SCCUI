@@ -234,7 +234,7 @@ object ConfigParser {
                         if (macro == null) {
                             issue(line, "Command outside a macro: '${line.tokens.first()}'")
                         } else {
-                            val command = MacroCommand(line.tokens[0].uppercase(), line.tokens.drop(1), pending.toList(), line.comment)
+                            val command = MacroCommand(line.tokens[0].uppercase(), normalizeMetaArgs(line.tokens[0], line.tokens.drop(1)), pending.toList(), line.comment)
                             checkCommand(line, command)
                             current = if (inOnBreak) {
                                 macro.copy(onBreak = macro.onBreak!!.copy(commands = macro.onBreak.commands + command))
@@ -287,6 +287,21 @@ object ConfigParser {
 
     private val HEX = Regex("[0-9A-Fa-f]{1,4}")
     private val META_ALIASES = setOf("lcontrol", "rcontrol", "control", "lwin", "rwin", "win")
+
+    /** scdis prints "lcontrol" in CLEAR_META and the like, but scas only takes "lctrl" there. */
+    private val META_ARGUMENT_FIXES = mapOf(
+        "lcontrol" to "lctrl", "rcontrol" to "rctrl", "control" to "ctrl", "lwin" to "lgui", "rwin" to "rgui", "win" to "gui",
+    )
+
+    /** Rewrites meta aliases in a macro command's arguments (also after PUSH_META) to names scas accepts. */
+    private fun normalizeMetaArgs(name: String, args: List<String>): List<String> {
+        val type = MacroCommandType.entries.firstOrNull { it.name == name.uppercase() } ?: return args
+        return when (type.argKind) {
+            ArgKind.METAS -> args.map { META_ARGUMENT_FIXES[it.lowercase()] ?: it }
+            ArgKind.COMMAND -> if (args.isEmpty()) args else listOf(args[0]) + normalizeMetaArgs(args[0], args.drop(1))
+            else -> args
+        }
+    }
 
     fun parseMeta(token: String): MetaMatch? {
         var t = token.uppercase()

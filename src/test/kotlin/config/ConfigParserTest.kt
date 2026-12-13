@@ -259,4 +259,14 @@ class ConfigParserTest {
             ConfigWriter.write(config, "\n"),
         )
     }
+
+    @Test
+    fun `meta aliases printed by scdis become names scas accepts`() {
+        val text = "macroblock\nmacro F1\n  CLEAR_META lcontrol rcontrol lwin\n  PUSH_META SET_META control\nendmacro\nendblock\n"
+        val result = ConfigParser.parse(text)
+        assertEquals(emptyList(), result.issues)
+        val commands = result.config.items.filterIsInstance<MacroBlock>().single().macros.single().commands
+        assertEquals(listOf("lctrl", "rctrl", "lgui"), commands[0].args)
+        assertEquals(listOf("SET_META", "ctrl"), commands[1].args)
+    }
 }
