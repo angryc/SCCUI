@@ -18,6 +18,7 @@ trap 'rm -rf "$src"' EXIT
 git -C "$src" init -q
 git -C "$src" fetch -q --depth 1 https://github.com/thentenaar/sctools "$REV"
 git -C "$src" checkout -q FETCH_HEAD
+git -C "$src" apply "$root/scripts/sctools-scdis-metas.patch"
 
 mkdir -p "$out"
 cflags=(-O2 -D_XOPEN_SOURCE=500)

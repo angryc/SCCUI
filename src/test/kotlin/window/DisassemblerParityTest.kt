@@ -48,6 +48,7 @@ class DisassemblerParityTest {
             PRESS B
           endmacro
           macro 1 LCTRL LSHIFT LALT
+            PUSH_META CLEAR_META LCTRL RCTRL RSHIFT
             PRESS SELECT_1
           endmacro
         endblock
