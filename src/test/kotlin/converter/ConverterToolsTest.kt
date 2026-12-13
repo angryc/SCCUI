@@ -25,7 +25,16 @@ class ConverterToolsTest {
         f.toFile().setExecutable(true)
     }
 
-    private fun sut(timeout: Long = 10) = ConverterTools(tools, work, timeout, isWindows = false)
+    private val native: Path = tools.resolve("x64")
+
+    private fun sut(timeout: Long = 10) = ConverterTools(tools, work, timeout, isWindows = false, nativeDir = native)
+
+    private fun nativeScript(name: String, body: String) {
+        Files.createDirectories(native)
+        val f = native.resolve(name)
+        Files.writeString(f, "#!/bin/sh\n$body\n")
+        f.toFile().setExecutable(true)
+    }
 
     @Test
     fun `assemble waits for scas and returns the binary`() = runBlocking {
@@ -76,5 +85,40 @@ class ConverterToolsTest {
         val bin = Files.createTempFile("cfg", ".scb")
         Files.write(bin, ByteArray(139))
         assertEquals(137L, sut().settingsSize(bin))
+    }
+
+    @Test
+    fun `64-bit sctool is used for reading and writing when present`() = runBlocking {
+        script("scrd", "exit 1")
+        script("scwr", "exit 1")
+        nativeScript("sctool", """
+            case "$1" in
+              read) echo bin > "$2"; echo "Writing to '$2'" ;;
+              write) echo "Device ready"; echo "Transfer complete" ;;
+            esac
+        """.trimIndent())
+        nativeScript("scdis", "echo 'remapblock' > \"$2\"")
+        val tools = sut()
+        assertEquals("remapblock\n", tools.read())
+        assertTrue(tools.write(work.resolve("x.scb")).output.contains("Transfer complete"))
+        assertEquals("sctool (64-bit)", tools.toolsName)
+    }
+
+    @Test
+    fun `sctool without a converter is an error although it exits with 0`() = runBlocking {
+        nativeScript("sctool", "echo 'No devices found.' >&2")
+        val e = assertFailsWith<ConverterToolException> { sut().info() }
+        assertTrue(e.message!!.contains("no converter found"), e.message)
+        val w = assertFailsWith<ConverterToolException> { sut().write(work.resolve("x.scb")) }
+        assertTrue(w.message!!.contains("no converter found"), w.message)
+    }
+
+    @Test
+    fun `falls back to the original tools when sctool cannot load`() = runBlocking {
+        nativeScript("sctool", "echo 'error while loading shared libraries: libhidapi-libusb.so.0'; exit 127")
+        script("scinfo", "echo original")
+        val tools = sut()
+        assertEquals("original", tools.info().output)
+        assertEquals("Soarer's tools", tools.toolsName)
     }
 }

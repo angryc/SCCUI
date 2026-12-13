@@ -14,23 +14,35 @@ data class ToolRun(val tool: String, val exitCode: Int, val output: String) {
 
 class ConverterToolException(message: String, val run: ToolRun? = null) : Exception(message)
 
+/** Largest config the converter accepts, from scwr's "settings length check: max=1018" (docs/tools.html). */
+const val MAX_SETTINGS_BYTES = 1018L
+private const val BINARY_HEADER_BYTES = 2L
+
 /**
  * Runs Soarer's command line tools (scas, scdis, scwr, scrd, scinfo, scboot) bundled with the app.
  *
  * Every call waits for the tool to finish, reports its output and exit code, and fails with a
  * [ConverterToolException] instead of carrying on with a missing or stale file. Temporary files go to
  * [workDir], never into the (possibly read-only) app resources folder.
+ *
+ * On 64-bit Linux the app also ships 64-bit tools built from https://github.com/thentenaar/sctools in
+ * [nativeDir]: scas, scdis and sctool, whose read/write/info/boot commands replace scrd/scwr/scinfo/scboot.
+ * They are used first. If one of them cannot start (for example a missing library, exit code 127),
+ * the app falls back to the original 32-bit tools for the rest of the session.
  */
-/** Largest config the converter accepts, from scwr's "settings length check: max=1018" (docs/tools.html). */
-const val MAX_SETTINGS_BYTES = 1018L
-private const val BINARY_HEADER_BYTES = 2L
-
 class ConverterTools(
     private val toolsDir: Path,
     private val workDir: Path = Files.createTempDirectory("sccui"),
     private val timeoutSeconds: Long = 30,
     private val isWindows: Boolean = System.getProperty("os.name").lowercase().contains("win"),
+    private val nativeDir: Path? = defaultNativeDir(toolsDir),
 ) {
+    @Volatile
+    private var useNative: Boolean = nativeDir != null && Files.exists(nativeDir.resolve("sctool"))
+
+    /** "sctool (64-bit)" or "Soarer's tools", for showing which tools are in use. */
+    val toolsName: String get() = if (useNative) "sctool (64-bit)" else "Soarer's tools"
+
     /** Assembles config text into a binary with scas. Returns the path of the binary. */
     suspend fun assemble(configText: String): Path {
         val txt = workDir.resolve("config.sc")
@@ -39,7 +51,7 @@ class ConverterTools(
             Files.writeString(txt, configText)
             Files.deleteIfExists(bin)
         }
-        requireOk(run("scas", txt.toString(), bin.toString()))
+        requireOk(runEither(listOf("scas", txt.toString(), bin.toString())))
         if (!Files.exists(bin)) throw ConverterToolException("scas did not create a binary.")
         return bin
     }
@@ -50,8 +62,14 @@ class ConverterTools(
      */
     suspend fun settingsSize(binary: Path): Long = withContext(Dispatchers.IO) { (Files.size(binary) - BINARY_HEADER_BYTES).coerceAtLeast(0) }
 
-    /** Writes a binary config to the converter with scwr. */
-    suspend fun write(binary: Path): ToolRun = requireOk(run("scwr", binary.toString()))
+    /** Writes a binary config to the converter with scwr (or sctool write). */
+    suspend fun write(binary: Path): ToolRun {
+        val run = requireDevice(requireOk(runEither(listOf("scwr", binary.toString()), listOf("sctool", "write", binary.toString()))))
+        if (run.tool == "sctool" && !run.output.contains("Transfer complete")) {
+            throw ConverterToolException("sctool failed: ${lastLine(run)}", run)
+        }
+        return run
+    }
 
     /** Reads the config from the converter (scrd) and disassembles it to text (scdis). */
     suspend fun read(): String {
@@ -61,22 +79,43 @@ class ConverterTools(
             Files.deleteIfExists(bin)
             Files.deleteIfExists(txt)
         }
-        requireOk(run("scrd", bin.toString()))
-        if (!Files.exists(bin)) throw ConverterToolException("scrd did not save the config. Is the converter connected?")
-        requireOk(run("scdis", bin.toString(), txt.toString()))
+        val read = requireDevice(requireOk(runEither(listOf("scrd", bin.toString()), listOf("sctool", "read", bin.toString()))))
+        if (!Files.exists(bin)) throw ConverterToolException("${read.tool} did not save the config. Is the converter connected?", read)
+        requireOk(runEither(listOf("scdis", bin.toString(), txt.toString())))
         return withContext(Dispatchers.IO) { Files.readString(txt) }
     }
 
     /** Shows information about the connected converter (scinfo). */
-    suspend fun info(): ToolRun = requireOk(run("scinfo"))
+    suspend fun info(): ToolRun = requireDevice(requireOk(runEither(listOf("scinfo"), listOf("sctool", "info"))))
 
     /** Puts the converter into bootloader mode (scboot), if the tool exists for this platform. */
-    suspend fun boot(): ToolRun = requireOk(run("scboot"))
+    suspend fun boot(): ToolRun = requireDevice(requireOk(runEither(listOf("scboot"), listOf("sctool", "boot"))))
 
-    fun isAvailable(tool: String): Boolean = executable(tool).exists()
+    fun isAvailable(tool: String): Boolean = executable(toolsDir, tool).exists()
 
-    suspend fun run(tool: String, vararg args: String): ToolRun = withContext(Dispatchers.IO) {
-        val exe = runnable(tool)
+    /** Runs one of the original tools from [toolsDir]. */
+    suspend fun run(tool: String, vararg args: String): ToolRun = runIn(toolsDir, tool, *args)
+
+    /**
+     * Runs [native] from [nativeDir] while the 64-bit tools work (by default the same command as [legacy]),
+     * otherwise [legacy] from [toolsDir].
+     */
+    private suspend fun runEither(legacy: List<String>, native: List<String> = legacy): ToolRun {
+        if (useNative && nativeDir != null) {
+            val run = try {
+                runIn(nativeDir, native.first(), *native.drop(1).toTypedArray())
+            } catch (e: ConverterToolException) {
+                if (e.run != null) throw e // it started, so this is a real error such as a timeout
+                null
+            }
+            if (run != null && run.exitCode != EXIT_CANNOT_LOAD) return run
+            useNative = false
+        }
+        return run(legacy.first(), *legacy.drop(1).toTypedArray())
+    }
+
+    private suspend fun runIn(dir: Path, tool: String, vararg args: String): ToolRun = withContext(Dispatchers.IO) {
+        val exe = runnable(dir, tool)
         val process = try {
             ProcessBuilder(listOf(exe.path) + args)
                 .directory(workDir.toFile())
@@ -98,27 +137,46 @@ class ConverterTools(
     }
 
     private fun requireOk(run: ToolRun): ToolRun {
-        if (!run.ok) {
-            val detail = run.output.lines().lastOrNull { it.isNotBlank() } ?: "exit code ${run.exitCode}"
-            throw ConverterToolException("${run.tool} failed: $detail", run)
+        if (!run.ok) throw ConverterToolException("${run.tool} failed: ${lastLine(run)}", run)
+        return run
+    }
+
+    /** sctool exits with 0 when it finds no converter, so look at what it printed. */
+    private fun requireDevice(run: ToolRun): ToolRun {
+        if (run.output.contains("No devices found") || run.output.contains("Unable to open device")) {
+            throw ConverterToolException("${run.tool}: no converter found. Is it connected, and may this user access it?", run)
         }
         return run
     }
+
+    private fun lastLine(run: ToolRun) = run.output.lines().lastOrNull { it.isNotBlank() } ?: "exit code ${run.exitCode}"
 
     /**
      * Returns a file that can be run. Installers do not always keep the executable bit, and the
      * installed copy may not be writable, so such a tool is copied into [workDir] and marked executable there.
      */
-    private fun runnable(tool: String): File {
-        val exe = executable(tool)
+    private fun runnable(dir: Path, tool: String): File {
+        val exe = executable(dir, tool)
         if (!exe.exists()) throw ConverterToolException("$tool is not available for this system (${exe.path}).")
         if (isWindows || exe.canExecute() || exe.setExecutable(true)) return exe
-        val copy = workDir.resolve("bin").resolve(exe.name).toFile()
+        val copy = workDir.resolve("bin").resolve(if (dir == toolsDir) "orig" else "native").resolve(exe.name).toFile()
         copy.parentFile.mkdirs()
         exe.copyTo(copy, overwrite = true)
         if (!copy.setExecutable(true)) throw ConverterToolException("Cannot make $tool executable.")
         return copy
     }
 
-    private fun executable(tool: String): File = toolsDir.resolve(if (isWindows) "$tool.exe" else tool).toFile()
+    private fun executable(dir: Path, tool: String): File = dir.resolve(if (isWindows) "$tool.exe" else tool).toFile()
+
+    companion object {
+        /** What a shell or the dynamic loader returns when a program or one of its libraries is missing. */
+        private const val EXIT_CANNOT_LOAD = 127
+
+        /** The 64-bit tools sit in "x64" next to the original ones, on 64-bit x86 Linux only. */
+        fun defaultNativeDir(toolsDir: Path): Path? {
+            val os = System.getProperty("os.name").lowercase()
+            val arch = System.getProperty("os.arch").lowercase()
+            return if (os.contains("linux") && (arch == "amd64" || arch == "x86_64")) toolsDir.resolve("x64") else null
+        }
+    }
 }

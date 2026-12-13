@@ -29,4 +29,6 @@ Needs JDK 17 or newer.
 
 GitHub Actions (`.github/workflows/build.yml`) runs the tests and builds DMGs for Apple Silicon and Intel Macs, an MSI for Windows and a DEB for Linux on every push. The installers are attached to the workflow run. Pushing a tag like `v1.2.0` also creates a GitHub release with the installers (a pre-release for tags like `v1.0.0-beta13`). Installers only take MAJOR.MINOR.PATCH, so a suffix is left out of the installer version.
 
+On 64-bit Linux the DEB also contains 64-bit `scas`, `scdis` and `sctool` built from [thentenaar/sctools](https://github.com/thentenaar/sctools) (Simplified BSD License) by `scripts/build-sctools.sh`; `sctool` replaces `scrd`, `scwr`, `scinfo` and `scboot`. SCCUI uses them first and falls back to Soarer's original 32-bit tools if they cannot start. To run `scripts/build-sctools.sh` yourself you need git, gcc and `libhidapi-dev`. Both kinds of tools talk to the converter through libusb, so a normal user needs a udev rule for USB ID 16c0:047d, such as the one in sctools' `udev` folder.
+
 The DMG is not signed. If macOS says the app is damaged, run `xattr -cr /Applications/SCCUI.app` once.

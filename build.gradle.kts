@@ -65,6 +65,6 @@ compose.desktop {
 // 32-bit C and C++ runtimes so they run on 64-bit systems (needs multiarch i386 enabled).
 tasks.withType<org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask>().configureEach {
     if (name == "packageDeb" || name == "packageReleaseDeb") {
-        freeArgs.addAll("--linux-package-deps", "libc6:i386,libstdc++6:i386")
+        freeArgs.addAll("--linux-package-deps", "libc6:i386,libstdc++6:i386,libusb-0.1-4:i386,libhidapi-libusb0")
     }
 }
