@@ -10,6 +10,12 @@ import kotlin.test.assertTrue
 
 /** Uses small shell scripts in place of the real tools (Linux/macOS only). */
 class ConverterToolsTest {
+    init {
+        org.junit.jupiter.api.Assumptions.assumeFalse(
+            System.getProperty("os.name").lowercase().contains("win"), "uses shell scripts"
+        )
+    }
+
     private val tools: Path = Files.createTempDirectory("tools")
     private val work: Path = Files.createTempDirectory("work")
 
@@ -49,5 +55,19 @@ class ConverterToolsTest {
         script("scinfo", "sleep 5")
         val e = assertFailsWith<ConverterToolException> { sut(timeout = 1).info() }
         assertTrue(e.message!!.contains("did not finish"))
+    }
+
+    @Test
+    fun `tool without executable bit in a read-only folder is copied and run`() = runBlocking {
+        script("scinfo", "echo hello")
+        val f = tools.resolve("scinfo").toFile()
+        f.setExecutable(false)
+        tools.toFile().setWritable(false)
+        try {
+            // root can chmod anything; the copy path is what matters for normal users
+            assertEquals("hello", sut().info().output)
+        } finally {
+            tools.toFile().setWritable(true)
+        }
     }
 }

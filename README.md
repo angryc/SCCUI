@@ -24,3 +24,9 @@ Needs JDK 17 or newer.
 ./gradlew run       # start the app
 ./gradlew packageDmg / packageMsi / packageDeb
 ```
+
+## Releases
+
+GitHub Actions (`.github/workflows/build.yml`) runs the tests and builds a DMG for Apple Silicon Macs, an MSI for Windows and a DEB for Linux on every push. The installers are attached to the workflow run. Pushing a tag like `v1.2.0` also creates a GitHub release with the installers, using the tag as version.
+
+The DMG is not signed. If macOS says the app is damaged, run `xattr -cr /Applications/SCCUI.app` once.

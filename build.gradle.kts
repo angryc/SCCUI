@@ -13,6 +13,9 @@ repositories {
 
 val composeVersion = extra["compose.version"] as String
 
+// Installer version, e.g. ./gradlew packageDmg -PappVersion=1.2.0 (CI takes it from the v* tag).
+val appVersion = (findProperty("appVersion") as String?) ?: "1.1.0"
+
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
@@ -45,7 +48,7 @@ compose.desktop {
             includeAllModules = true
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "SCCUI"
-            packageVersion = "1.1.0"
+            packageVersion = appVersion
             appResourcesRootDir.set(project.layout.projectDirectory.dir("resources"))
 
             windows {

@@ -66,9 +66,7 @@ class ConverterTools(
     fun isAvailable(tool: String): Boolean = executable(tool).exists()
 
     suspend fun run(tool: String, vararg args: String): ToolRun = withContext(Dispatchers.IO) {
-        val exe = executable(tool)
-        if (!exe.exists()) throw ConverterToolException("$tool is not available for this system (${exe.path}).")
-        if (!isWindows && !exe.canExecute()) exe.setExecutable(true)
+        val exe = runnable(tool)
         val process = try {
             ProcessBuilder(listOf(exe.path) + args)
                 .directory(workDir.toFile())
@@ -95,6 +93,21 @@ class ConverterTools(
             throw ConverterToolException("${run.tool} failed: $detail", run)
         }
         return run
+    }
+
+    /**
+     * Returns a file that can be run. Installers do not always keep the executable bit, and the
+     * installed copy may not be writable, so such a tool is copied into [workDir] and marked executable there.
+     */
+    private fun runnable(tool: String): File {
+        val exe = executable(tool)
+        if (!exe.exists()) throw ConverterToolException("$tool is not available for this system (${exe.path}).")
+        if (isWindows || exe.canExecute() || exe.setExecutable(true)) return exe
+        val copy = workDir.resolve("bin").resolve(exe.name).toFile()
+        copy.parentFile.mkdirs()
+        exe.copyTo(copy, overwrite = true)
+        if (!copy.setExecutable(true)) throw ConverterToolException("Cannot make $tool executable.")
+        return copy
     }
 
     private fun executable(tool: String): File = toolsDir.resolve(if (isWindows) "$tool.exe" else tool).toFile()
