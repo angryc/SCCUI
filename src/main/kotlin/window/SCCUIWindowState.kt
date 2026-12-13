@@ -11,7 +11,28 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Notification
 import androidx.compose.ui.window.WindowState
+import common.AppPaths
 import common.getKeyboard
+import config.Config
+import config.ConfigItem
+import config.ConfigParser
+import config.ConfigWriter
+import config.IfKeyboard
+import config.IfSelect
+import config.IfSet
+import config.LayerBlock
+import config.LayerEntry
+import config.MacroBlock
+import config.MacroCommand
+import config.Meta
+import config.MetaMatch
+import config.ParseIssue
+import config.Remap
+import config.RemapBlock
+import config.Side
+import converter.ConverterToolException
+import converter.ConverterTools
+import java.nio.file.Files
 import common.getKeyboards
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -78,7 +99,6 @@ class SCCUIWindowState(
 
     // ########## GENERAL #############
 
-    private val resourcesDir = File(System.getProperty("compose.application.resources.dir")).toString()
 
     private var _notifications = Channel<NotepadWindowNotification>(0)
     val notifications: Flow<NotepadWindowNotification> get() = _notifications.receiveAsFlow()
@@ -118,29 +138,23 @@ class SCCUIWindowState(
     )*/
 
     fun readSettings() {
-        val filePath: String = if (System.getProperty("os.name").lowercase().contains("win")) {
-            "$resourcesDir\\settings.txt"
-        } else {
-            "$resourcesDir/settings.txt"
-        }
+        val file = listOf(AppPaths.settingsFile, AppPaths.resourcesDir.resolve("settings.txt")).firstOrNull { Files.exists(it) }
+        isInit = true
+        if (file == null) return
         try {
-            _input = Paths.get(filePath).readLines(Charset.defaultCharset())
-            isInit = true
-            _input.forEach {
+            Files.readAllLines(file).forEach {
                 val s = it.trim().split(":")
-                if (s[0].contains("showConfig")) {
-                    checkedConfigState = s[1].contains("true")
-                } else if (s[0].contains("showLayers")) {
-                    checkedLayerState = s[1].contains("true")
-                } else if (s[0].contains("showMacros")) {
-                    checkedMacroState = s[1].contains("true")
+                if (s.size < 2) return@forEach
+                when {
+                    s[0].contains("showConfig") -> checkedConfigState = s[1].contains("true")
+                    s[0].contains("showLayers") -> checkedLayerState = s[1].contains("true")
+                    s[0].contains("showMacros") -> checkedMacroState = s[1].contains("true")
                 }
             }
         } catch (e: Exception) {
             e.printStackTrace()
-            output = "Cannot read $filePath"
+            statusText = "Cannot read settings from $file"
         }
-
     }
 
 
@@ -150,174 +164,192 @@ class SCCUIWindowState(
 
     // ############  INPUT  #############
 
+    private val tools by lazy { ConverterTools(AppPaths.resourcesDir) }
+    private val toolScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    private lateinit var _input: List<String>
+    /** Set while a converter tool runs, so the UI can disable its buttons. */
+    var isBusy by mutableStateOf(false)
+        private set
+
+    /** Problems found in the config that was last opened or read. */
+    var issues by mutableStateOf<List<ParseIssue>>(emptyList())
+        private set
+
+    /** Config items the UI cannot show yet. They are kept and written back unchanged. */
+    private var keptBefore: List<ConfigItem> = emptyList()
+    private var keptAfter: List<ConfigItem> = emptyList()
+    /** Remaps per layer for keys that are not on the selected keyboard. */
+    private var keptRemaps: Map<Int, List<Remap>> = emptyMap()
+    /** Unconditional macros the macro editor cannot show yet (e.g. with DELAY or onbreak). */
+    private var keptMacros: List<config.Macro> = emptyList()
 
     // read config from Soarer's Converter
     fun read() {
-        val filePath: String
-        val commandRdWin = ProcessBuilder("$resourcesDir\\scrd", "$resourcesDir\\temp.bin")
-        val commandDisWin = ProcessBuilder("$resourcesDir\\scdis", "$resourcesDir\\temp.bin", "$resourcesDir\\temp.txt")
-
-        val commandRd = ProcessBuilder("$resourcesDir/scrd", "$resourcesDir/temp.bin")
-        val commandDis = ProcessBuilder("$resourcesDir/scdis", "$resourcesDir/temp.bin", "$resourcesDir/temp.txt")
-
-        if (isWindows()) {
-            commandRdWin.start()
-            Thread.sleep(1000)
-            commandDisWin.start()
-            Thread.sleep(1000)
-            filePath = "$resourcesDir\\temp.txt"
-        } else {
-            commandRd.start()
-            Thread.sleep(1000)
-            commandDis.start()
-            Thread.sleep(1000)
-            filePath = "$resourcesDir/temp.txt"
+        if (isBusy) return
+        toolScope.launch {
+            isBusy = true
+            statusText = "Reading config from converter..."
+            try {
+                val text = tools.read()
+                path = null
+                loadText(text)
+                statusText = "Config was read." + issueSummary()
+            } catch (e: ConverterToolException) {
+                statusText = e.message ?: "Reading failed."
+            } finally {
+                isBusy = false
+            }
         }
-        //println(filePath)
-        statusText = "Config was read."
-        open(Paths.get(filePath))
-
     }
-
 
     // read config from file
     private fun open(path: Path) {
-        isInit = false
-        isChanged = false
-        this.path = path
-        var remapBlockFound = false
-        var layerBlockFound = false
-        var macroBlockFound = false
-        var macroIndex = 0
-        var macroActionIndex = 0
-        var firstLine = false
         try {
-            _input = path.readLines(Charset.defaultCharset())
-            isInit = true
-
-            _input.forEach {
-                if (it.contains("endblock", ignoreCase = true)) {
-                    remapBlockFound = false
-                    layerBlockFound = false
-                    macroBlockFound = false
-                } else if (remapBlockFound) {
-                    val s = it.trim().split(" ")
-                    if (firstLine) { //first line after "remapblock" can be a layer information, but has to default to layer 0 if omitted
-                        if (s[0] == "layer") {
-                            layer = s[1].toInt()
-                        } else {
-                            layer = 0
-                            setMapTo(s, layer)
-                            if (s[1].startsWith("FN")) {
-                                fnKey[fnKey.indexOfFirst { it == s[1] }] = s[0]
-                            }
-                        }
-                        firstLine = false
-                    } else {
-                        setMapTo(s, layer)
-                        if (s[1].startsWith("FN")) {
-                            fnKey[fnKey.indexOfFirst { it == s[1] }] = s[0]
-                        }
-                    }
-
-                } else if (layerBlockFound) {
-                    val s = it.trim().split(" ")
-                    val inputLayer = s.last().toInt()
-                    val end = s.size - 2
-                    for (i in 0 .. end) {
-                        if (fnKey.indexOfFirst { it == s[i] } != -1 ) {
-                            layerKey[inputLayer][i] = fnKey.indexOfFirst { it == s[i] }
-                        } else {
-                            layerKey[inputLayer][i] = fnKey.indexOfFirst { it == "" }
-                            fnKey[fnKey.indexOfFirst { it == "" }] = s[i]
-                        }
-
-                    }
-                } else if (macroBlockFound) {
-                    val s = it.trim().split(" ")
-                    println(s)
-                    if (s[0] == "endmacro") {
-                        macroIndex++
-                        macroActionIndex = 0
-                    } else if (s[0] == "macro") {
-                        val trigger = s[1]
-                        /*var name = "No Name"
-                        if (s[2] != "") {
-                            name = s[2].replace("#", "")
-                        }*/
-                        val metaTriggers = mutableListOf(MacroMetaTrigger(false, "", ""))
-                        metaTriggers.clear()
-                        for (i in 2 until s.size) {
-                            var triggerString = s[i]
-                            var pressed = true
-                            var leftRight = ""
-                            var keyName: String
-                            if (triggerString != "") {
-                                if (triggerString.substring(0, 1) == "-") {
-                                    pressed = false
-                                    val l = triggerString.length
-                                    triggerString = triggerString.substring(1, l)
-                                }
-                                if (triggerString.substring(0, 1).uppercase() == "R" || triggerString.substring(0, 1)
-                                        .uppercase() == "L"
-                                ) {
-                                    leftRight = triggerString.substring(0, 1).uppercase()
-                                    val l = triggerString.length
-                                    triggerString = triggerString.substring(1, l)
-                                }
-                                if (triggerString == "control") {
-                                    triggerString = "CTRL"
-                                }
-                                keyName = triggerString
-                                if (keyName == "ALT" || keyName == "SHIFT" || keyName == "GUI" || keyName == "CTRL") {
-                                    metaTriggers.add(MacroMetaTrigger(pressed, leftRight, keyName))
-                                    //println(pressed.toString() + leftRight + keyName)
-                                }
-                            }
-                        }
-                        macros.add(Macro(trigger, trigger, metaTriggers, macroIndex, mutableListOf(MacroAction("", "", 0))))
-                        macros[macroIndex].actions.clear()
-                    } else if (s.size == 2 && (s[0] == "PRESS" || s[0] == "MAKE" || s[0] == "BREAK" || s[0] == "SET_META" || s[0] == "CLEAR_META")) {
-                        var keyName = s[1]
-                        var action = s[0]
-                        if (action == "SET_META") { action = "MAKE" }
-                        else if (action == "CLEAR_META") { action = "BREAK" }
-                        if (keyName == "lcontrol") {
-                            keyName = "LCTRL"
-                        } else if (keyName == "rcontrol") {
-                            keyName = "RCTRL"
-                        }
-                        macros[macroIndex].actions.add(MacroAction(keyName, action, macroActionIndex))
-                        macroActionIndex++
-                    }
-                } else if (it.contains("remapblock", ignoreCase = true)) {
-                    remapBlockFound = true
-                    firstLine = true
-                } else if (it.contains("layerblock", ignoreCase = true)) {
-                    layerBlockFound = true
-                } else if (it.contains("macroblock", ignoreCase = true)) {
-                    macroBlockFound = true
-                    if (macros[0].trigger == "") {
-                        macros.clear()
-                    }
-                }
-            }
-            layer = 0 //set layer to default layer
-            createNewMacro()
-            updateRemapblockOutput(0)
-            updateMacroblockOutput()
-            updateLayerblockOutput()
-
+            val text = Files.readString(path, Charset.defaultCharset())
+            this.path = path
+            loadText(text)
+            statusText = "Opened ${path.fileName}." + issueSummary()
         } catch (e: Exception) {
             e.printStackTrace()
-            output = "Cannot read $path"
+            statusText = "Cannot read $path"
         }
     }
 
+    private fun issueSummary(): String = when (issues.size) {
+        0 -> ""
+        1 -> " Warning in line ${issues[0].line}: ${issues[0].message}"
+        else -> " ${issues.size} warnings, first in line ${issues[0].line}: ${issues[0].message}"
+    }
 
+    private fun loadText(text: String) {
+        val result = ConfigParser.parse(text)
+        issues = result.issues
+        loadConfig(result.config)
+        isChanged = false
+    }
 
+    /** Fills the UI state from [config]. Everything the UI cannot show is kept for writing back. */
+    private fun loadConfig(config: Config) {
+        isInit = true
+        // reset UI state
+        rows.forEach { row -> row.forEach { key -> for (l in key.mapTo.indices) key.mapTo[l] = null } }
+        for (i in 1 until fnKey.size) fnKey[i] = ""
+        layerKey.forEach { for (i in it.indices) it[i] = 0 }
+        macros.clear()
+
+        val before = mutableListOf<ConfigItem>()
+        val after = mutableListOf<ConfigItem>()
+        val remapsOffKeyboard = mutableMapOf<Int, MutableList<Remap>>()
+        val otherMacros = mutableListOf<config.Macro>()
+        var selectCondition = false
+        var setCondition = false
+        var keyboardCondition = false
+        var seenCondition = false
+        val uiMacros = mutableListOf<config.Macro>()
+
+        for (item in config.items) {
+            when (item) {
+                is IfSelect -> selectCondition = item.select != null
+                is IfSet -> setCondition = item.sets.isNotEmpty()
+                is IfKeyboard -> keyboardCondition = item.keyboardId != null
+                else -> {}
+            }
+            if (item is IfSelect || item is IfSet || item is IfKeyboard) seenCondition = true
+            val conditional = selectCondition || setCondition || keyboardCondition
+            val handled = !conditional && when (item) {
+                is RemapBlock -> {
+                    item.remaps.forEach { remap ->
+                        if (remap.to.startsWith("FN") && item.effectiveLayer == 0) {
+                            val slot = remap.to.removePrefix("FN").toIntOrNull()
+                            if (slot != null && slot in 1 until fnKey.size) fnKey[slot] = remap.from
+                        }
+                        if (!setMapTo(listOf(remap.from, remap.to), item.effectiveLayer)) {
+                            remapsOffKeyboard.getOrPut(item.effectiveLayer) { mutableListOf() } += remap
+                        }
+                    }
+                    true
+                }
+                is LayerBlock -> {
+                    item.entries.forEach { entry ->
+                        entry.fnKeys.take(4).forEachIndexed { i, fn ->
+                            val slot = fn.removePrefix("FN").toIntOrNull() ?: 0
+                            if (entry.layer < layerKey.size) layerKey[entry.layer][i] = slot
+                        }
+                    }
+                    true
+                }
+                is MacroBlock -> {
+                    item.macros.forEach { if (isEditable(it)) uiMacros += it else otherMacros += it }
+                    true
+                }
+                else -> false
+            }
+            if (!handled) {
+                if (seenCondition) after += item else before += item
+            }
+        }
+        keptBefore = before
+        keptAfter = after
+        keptRemaps = remapsOffKeyboard
+        keptMacros = otherMacros
+
+        uiMacros.forEachIndexed { index, m -> macros.add(toUiMacro(m, index)) }
+        layer = 0
+        createNewMacro()
+        rebuildOutput()
+    }
+
+    /** The macro editor handles PRESS/MAKE/BREAK actions on make, after an optional CLEAR_META all. */
+    private fun isEditable(macro: config.Macro): Boolean {
+        if (macro.onBreak != null) return false
+        val commands = dropLeadingClearMeta(macro.commands)
+        if (commands.any { it.name !in listOf("PRESS", "MAKE", "BREAK") || it.args.size != 1 }) return false
+        return macro.metas.groupBy { it.meta }.values.all { list -> list.size == 1 || (list.size == 2 && list[0].side != list[1].side && list.none { it.side == Side.ANY }) }
+    }
+
+    private fun dropLeadingClearMeta(commands: List<MacroCommand>): List<MacroCommand> =
+        if (commands.firstOrNull()?.let { it.name == "CLEAR_META" && it.args.map(String::lowercase) == listOf("all") } == true) commands.drop(1) else commands
+
+    private fun toUiMacro(m: config.Macro, index: Int): Macro {
+        val metas = m.metas.map { MacroMetaTrigger(it.pressed, it.side.prefix, it.meta.name) }.toMutableList()
+        val actions = dropLeadingClearMeta(m.commands).mapIndexed { i, c -> MacroAction(c.args[0].uppercase(), c.name, i) }.toMutableList()
+        return Macro(m.comment?.takeIf { it.isNotBlank() } ?: m.trigger, m.trigger, metas, index, actions)
+    }
+
+    private fun fromUiMacro(m: Macro): config.Macro {
+        val metas = m.metaTriggers.filter { it.keyName != "" }.map { t ->
+            MetaMatch(Meta.valueOf(t.keyName), when (t.leftRight) { "L" -> Side.LEFT; "R" -> Side.RIGHT; else -> Side.ANY }, t.pressed)
+        }
+        val commands = listOf(MacroCommand("CLEAR_META", listOf("all"))) +
+            m.actions.filter { it.action != "" && it.keyName != "" }.map { MacroCommand(it.action, listOf(it.keyName)) }
+        return config.Macro(m.trigger, metas, commands, comment = m.name)
+    }
+
+    /** Builds the config model from the UI state plus everything that was kept from the loaded config. */
+    fun buildConfig(): Config {
+        val items = mutableListOf<ConfigItem>()
+        items += keptBefore
+        val layerEntries = layerKey.mapIndexedNotNull { l, keys ->
+            val fns = keys.filter { it != 0 }.map { "FN$it" }
+            if (l == 0 || fns.isEmpty()) null else LayerEntry(fns, l)
+        }
+        if (layerEntries.isNotEmpty()) items += LayerBlock(layerEntries)
+        for (l in 0 until remapblockLayers) {
+            val remaps = rows.flatten().mapNotNull { key -> key.mapTo.getOrNull(l)?.let { Remap(key.name, it) } } + keptRemaps[l].orEmpty()
+            if (remaps.isNotEmpty()) items += RemapBlock(if (l == 0) null else l, remaps)
+        }
+        val allMacros = macros.filter { it.trigger != "" }.map(::fromUiMacro) + keptMacros
+        if (allMacros.isNotEmpty()) items += MacroBlock(allMacros)
+        items += keptAfter
+        return Config(items)
+    }
+
+    private val remapblockLayers = 9
+
+    private fun rebuildOutput() {
+        if (!isInit) return
+        output = ConfigWriter.write(buildConfig())
+    }
 
 
 
@@ -423,24 +455,7 @@ class SCCUIWindowState(
     }
 
     fun updateLayerblockOutput() {
-        var i = 0
-        layerblockOutput = "layerblock \r\n  "
-        layerKey.forEach {
-            var o = 0
-            layerKey[i].forEach {
-                if (it != 0) {
-                    layerblockOutput += " FN" + it.toString()
-                    o++
-                }
-            }
-            if (o > 0) {
-                layerblockOutput += " " + i.toString() + "\r\n  "
-            }
-            i++
-        }
-        layerblockOutput += "endblock" + "\r\n\r\n"
-        //println (layerblockOutput)
-        updateOutput()
+        rebuildOutput()
     }
 
     private fun clearUnusedFnKeys() {
@@ -722,32 +737,7 @@ class SCCUIWindowState(
     }
 
     private fun updateMacroblockOutput() {
-
-        macroblockOutput = "macroblock\r\n"
-        macros.forEach() {
-            if (it.trigger != "") {
-                macroblockOutput += "macro " + it.trigger
-                for (i in 0 until it.metaTriggers.size) {
-                    if (it.metaTriggers[i].keyName != "") {
-                        macroblockOutput += " "
-                        if (!it.metaTriggers[i].pressed) {
-                            macroblockOutput += "-"
-                        }
-                        macroblockOutput += it.metaTriggers[i].leftRight + it.metaTriggers[i].keyName
-                    }
-                }
-                macroblockOutput += " #" + it.name + "\r\n  CLEAR_META all \r\n"
-                it.actions.forEach() {
-                    if (it.action != "" && it.keyName != "") {
-                        macroblockOutput += "  " + it.action + " " + it.keyName + "\r\n"
-                    }
-                }
-                macroblockOutput += "endmacro\r\n"
-            }
-        }
-        macroblockOutput += "endblock"
-        //println(macroblockOutput)
-        updateOutput()
+        rebuildOutput()
     }
 
 
@@ -778,6 +768,9 @@ class SCCUIWindowState(
     var columnTemp: Int by mutableStateOf(1)
 
     fun initKeyboard(index: Int) {
+        // Keep the current config: re-apply it to the new layout after the keys are rebuilt.
+        val current = if (isInit) buildConfig() else null
+        val wasChanged = isChanged
         rows = mutableStateListOf(mutableListOf(Key("","",0.0,1.0, Color.LightGray, mutableListOf(null, null, null, null, null, null, null, null, null))), mutableListOf(Key("","",0.0,1.0, Color.LightGray, mutableListOf(null, null, null, null, null, null, null, null, null))), mutableListOf(Key("","",0.0,1.0, Color.LightGray, mutableListOf(null, null, null, null, null, null, null, null, null))), mutableListOf(Key("","",0.0,1.0, Color.LightGray, mutableListOf(null, null, null, null, null, null, null, null, null))), mutableListOf(Key("","",0.0,1.0, Color.LightGray, mutableListOf(null, null, null, null, null, null, null, null, null))), mutableListOf(Key("","",0.0,1.0, Color.LightGray, mutableListOf(null, null, null, null, null, null, null, null, null))), mutableListOf(Key("","",0.0,1.0, Color.LightGray, mutableListOf(null, null, null, null, null, null, null, null, null))), mutableListOf(Key("","",0.0,1.0, Color.LightGray, mutableListOf(null, null, null, null, null, null, null, null, null))))
         val keyboard = getKeyboard(index)
         var r = 0
@@ -789,7 +782,10 @@ class SCCUIWindowState(
             }
             r++
         }
-        updateRemapblockOutput(0)
+        if (current != null) {
+            loadConfig(current)
+            isChanged = wasChanged
+        }
     }
 
     fun applyMapToButtonPressed() {
@@ -819,34 +815,25 @@ class SCCUIWindowState(
     }
 
 
-    private fun setMapTo(s: List<String?>, layer: Int) {
-        var r = 0
-        rows.forEach {
-            rows[r].forEach {
+    /** Sets the mapping of the key named s[0] on [layer] to s[1]. Returns false if the key is not on the keyboard. */
+    private fun setMapTo(s: List<String?>, layer: Int): Boolean {
+        var found = false
+        rows.forEach { row ->
+            row.forEach {
                 if (s[0] == it.name) {
                     it.mapTo[layer] = s[1]
                     it.label += " " // only done to update UI ...
                     it.label.trim()
+                    found = true
                 }
             }
-            r++
         }
+        return found
     }
 
 
     fun updateRemapblockOutput(layer: Int) {
-        var i = 0
-        remapblockOutput[layer] = "remapblock \r\n"+"layer "+layer.toString()+"\r\n"
-        rows.forEach {
-            rows[i].forEach {
-                if (it.mapTo[layer] != null) {
-                    remapblockOutput[layer] += "  " + it.name + " " + it.mapTo[layer] + "\r\n"
-                }
-            }
-            i++
-        }
-        remapblockOutput[layer] += "endblock"
-        updateOutput()
+        rebuildOutput()
     }
 
 
@@ -859,16 +846,13 @@ class SCCUIWindowState(
 
 
 
-    private var layerblockOutput by mutableStateOf("")
-    private var macroblockOutput by mutableStateOf("")
-    var remapblockOutput = mutableStateListOf("","","","","","","","","")
     private var _output by mutableStateOf("")
     var output: String
         get() = _output
         set(value) {
             check(isInit)
+            if (value != _output) isChanged = true
             _output = value
-            isChanged = true
         }
 
     var path by mutableStateOf(path)
@@ -884,88 +868,57 @@ class SCCUIWindowState(
     val flashDialog = DialogState<AlertDialogResult>()
 
 
-    private fun updateOutput() {
-        var i = 0
-        output = layerblockOutput
-        remapblockOutput.forEach {
-            if (remapblockOutput[i] != "") {
-                output += remapblockOutput[i] + "\r\n\r\n"
-            }
-            i++
-        }
-        output += macroblockOutput
-        println(output + "\r\n ------------------ \r\n")
-    }
-
-    fun writeSettings() = runBlocking {
-        var settingsOutput = "showConfig:" + checkedConfigState.toString() + "\r\n"
-        settingsOutput += "showLayers:" + checkedLayerState.toString() + "\r\n"
-        settingsOutput += "showMacros:" + checkedMacroState.toString() + "\r\n"
-
-        if (System.getProperty("os.name").lowercase().contains("win")) {
-            Paths.get("$resourcesDir\\settings.txt").writeTextAsync(settingsOutput)
-
-        } else {
-            Paths.get("$resourcesDir/settings.txt").writeTextAsync(settingsOutput)
+    fun writeSettings() {
+        val settingsOutput = "showConfig:$checkedConfigState\nshowLayers:$checkedLayerState\nshowMacros:$checkedMacroState\n"
+        try {
+            Files.writeString(AppPaths.settingsFile, settingsOutput)
+        } catch (e: Exception) {
+            e.printStackTrace()
         }
     }
 
 
     //assemble and write file to Soarer's Converter / ask user before flashing
-    fun prepareFlash(scope: CoroutineScope) = runBlocking {
-
-            if (flashSource == "Flash from file") {
-                scope.launch { readFileToFlash(scope) }
-            }
-            else {
-                writeTempFile(scope, output)
-            }
-
-    }
-
-    private suspend fun writeTempFile(scope: CoroutineScope, outputString: String) {
-
-        if (isWindows()) {
-            Paths.get("$resourcesDir\\temp.txt").writeTextAsync(outputString)
-        } else {
-            Paths.get("$resourcesDir/temp.txt").writeTextAsync(outputString)
-        }
-        flashConverter(scope)
-    }
-
-    private fun flashConverter(scope: CoroutineScope) {
-        val commandAsWin = ProcessBuilder("$resourcesDir\\scas", "$resourcesDir\\temp.txt", "$resourcesDir\\temp.bin")
-        val commandWrWin = ProcessBuilder("$resourcesDir\\scwr", "$resourcesDir\\temp.bin")
-
-        val commandAs = ProcessBuilder("$resourcesDir/scas", "$resourcesDir/temp.txt", "$resourcesDir/temp.bin")
-        val commandWr = ProcessBuilder("$resourcesDir/scwr", "$resourcesDir/temp.bin")
-
-        if (isWindows()) {
-            commandAsWin.start()
-            statusText = "Created binary file for flashing."
-            scope.launch {
-                if (askToFlash()) {
-                    withContext(Dispatchers.IO) {
-                        commandWrWin.start()
-                    }
-                    statusText = "Soarer's Converter flashed."
+    fun prepareFlash(scope: CoroutineScope) {
+        if (isBusy) return
+        scope.launch {
+            val text = if (flashSource == "Flash from file") {
+                val file = selectDialog.awaitResult() ?: return@launch
+                try {
+                    withContext(Dispatchers.IO) { Files.readString(file) }
+                } catch (e: Exception) {
+                    statusText = "Cannot read $file"
+                    return@launch
                 }
+            } else {
+                output
             }
-
-        } else {
-            commandAs.start()
-            statusText = "Created binary file for flashing."
-            scope.launch {
-                if (askToFlash()) {
-                    withContext(Dispatchers.IO) {
-                        commandWr.start()
-                    }
-                    statusText = "Soarer's Converter flashed."
-                }
-
-            }
+            flashConverter(text)
         }
     }
+
+    private suspend fun flashConverter(configText: String) {
+        isBusy = true
+        try {
+            statusText = "Assembling config..."
+            val binary = tools.assemble(configText)
+            statusText = "Created binary file for flashing."
+            isBusy = false
+            if (!askToFlash()) {
+                statusText = "Flashing cancelled."
+                return
+            }
+            isBusy = true
+            statusText = "Flashing converter..."
+            tools.write(binary)
+            statusText = "Soarer's Converter flashed."
+        } catch (e: ConverterToolException) {
+            statusText = e.message ?: "Flashing failed."
+        } finally {
+            isBusy = false
+        }
+    }
+
     private fun isWindows(): Boolean {
         return System.getProperty("os.name").lowercase().contains("win")
     }
@@ -1009,10 +962,6 @@ class SCCUIWindowState(
         }
     }
 
-    private suspend fun readFileToFlash(scope: CoroutineScope)  {
-        val output = selectDialog.awaitResult()?.toFile()?.readText() ?: ""
-        writeTempFile(scope, output)
-    }
 
     suspend fun save(): Boolean {
         check(isInit)

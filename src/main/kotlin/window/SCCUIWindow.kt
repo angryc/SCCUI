@@ -180,6 +180,7 @@ private fun readButton(state: SCCUIWindowState) {
         Button(
             modifier = Modifier.padding(20.dp, 0.dp),
             onClick = { state.read() },
+            enabled = !state.isBusy,
             shape = RectangleShape,
             elevation = ButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
             colors = ButtonDefaults.buttonColors(state.activeButtonColor)
@@ -1188,6 +1189,7 @@ private fun flashButton(state: SCCUIWindowState, scope: CoroutineScope) {
             Button(
                 modifier = Modifier.padding(20.dp),
                 onClick = { state.prepareFlash(scope) },
+                enabled = !state.isBusy,
                 shape = RectangleShape,
                 elevation = ButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
                 colors = ButtonDefaults.buttonColors(state.activeButtonColor)
