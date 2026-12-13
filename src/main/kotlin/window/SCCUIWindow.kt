@@ -200,17 +200,31 @@ private fun scopeButton(state: SCCUIWindowState, scope: Int?, label: String) {
 
 @Composable
 private fun forceSetDropdown(state: SCCUIWindowState) {
+    // Same look as the keyboard selection: outlined field with arrow and a list below it.
     var expanded by remember { mutableStateOf(false) }
-    Box(modifier = Modifier.padding(20.dp, 10.dp)) {
-        Button(
-            onClick = { expanded = true },
-            shape = RectangleShape,
-            elevation = ButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
-            colors = ButtonDefaults.buttonColors(state.activeButtonColor)
+    var fieldSize by remember { mutableStateOf(androidx.compose.ui.geometry.Size.Zero) }
+    val icon = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown
+    Column(modifier = Modifier.padding(start = 20.dp)) {
+        OutlinedTextField(
+            value = "Scan set: " + (state.forceSet?.keyword ?: "auto"),
+            onValueChange = {},
+            readOnly = true,
+            modifier = Modifier
+                .width(220.dp)
+                .onFocusChanged { expanded = it.hasFocus }
+                .border(2.dp, state.borderColor, RectangleShape)
+                .onGloballyPositioned { fieldSize = it.size.toSize() },
+            textStyle = TextStyle(color = state.textColor, fontFamily = state.oldFont),
+            trailingIcon = {
+                Icon(icon, "Choose scan set", Modifier.clickable { expanded = !expanded })
+            }
+        )
+        DropdownMenu(
+            properties = PopupProperties(focusable = false),
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.width(with(LocalDensity.current) { fieldSize.width.toDp() })
         ) {
-            Text("Scan set: " + (state.forceSet?.keyword ?: "auto"), fontFamily = state.oldFont, color = state.activeButtonTextColor)
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             (listOf<ScanSet?>(null) + ScanSet.entries).forEach { set ->
                 DropdownMenuItem(onClick = {
                     state.forceSetChosen(set)
