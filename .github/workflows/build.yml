@@ -67,6 +67,13 @@ jobs:
       - name: Test
         run: ./gradlew test --console=plain
 
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.platform }}
+          path: build/test-results/test/
+
       # The version goes in through the environment: PowerShell on Windows splits "-PappVersion=1.0.0".
       - name: Package
         env:
