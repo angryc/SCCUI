@@ -33,6 +33,8 @@ dependencies {
     implementation("org.jetbrains.compose.material:material:$composeVersion")
     implementation("org.jetbrains.compose.material:material-icons-extended:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0")
+    // USB HID access to the converter (MIT; bundles hidapi for Windows, macOS and Linux)
+    implementation("org.hid4java:hid4java:0.8.0")
 
     testImplementation(kotlin("test"))
 }

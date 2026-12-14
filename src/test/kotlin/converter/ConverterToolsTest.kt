@@ -27,7 +27,7 @@ class ConverterToolsTest {
 
     private val native: Path = tools.resolve("x64")
 
-    private fun sut(timeout: Long = 10) = ConverterTools(tools, work, timeout, isWindows = false, nativeDir = native)
+    private fun sut(timeout: Long = 10) = ConverterTools(tools, work, timeout, isWindows = false, nativeDir = native, usb = null)
 
     private fun nativeScript(name: String, body: String) {
         Files.createDirectories(native)
@@ -129,5 +129,22 @@ class ConverterToolsTest {
         val tools = sut()
         assertEquals("original", tools.info().output)
         assertEquals("Soarer's tools", tools.toolsName)
+    }
+
+    @Test
+    fun `usb is used first and the tools only when it cannot open the converter`() = runBlocking {
+        val converter = FakeConverter()
+        val viaUsb = ConverterTools(tools, work, 10, isWindows = false, nativeDir = native, usb = { converter })
+        viaUsb.write(viaUsb.assemble("remapblock\nA B\nendblock\n"))
+        assertEquals("remapblock\n  layer 0\n  A B\nendblock\n", viaUsb.read())
+        assertTrue(viaUsb.info().output.contains("EEPROM Size: 1024 bytes"))
+        assertEquals("USB (built in)", viaUsb.toolsName)
+
+        script("scinfo", "echo from scinfo")
+        val noUsb = ConverterTools(tools, work, 10, isWindows = false, nativeDir = native, usb = { throw ConverterException("No converter found. Is it connected?") })
+        assertEquals("from scinfo", noUsb.info().output)
+        script("scinfo", "echo broken; exit 1")
+        val e = assertFailsWith<ConverterToolException> { noUsb.info() }
+        assertTrue(e.message!!.startsWith("No converter found"), e.message)
     }
 }
