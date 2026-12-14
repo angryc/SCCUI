@@ -1,5 +1,9 @@
 package converter
 
+import config.Assembler
+import config.AssemblerException
+import config.Disassembler
+import config.DisassemblerException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -19,7 +23,8 @@ const val MAX_SETTINGS_BYTES = 1018L
 private const val BINARY_HEADER_BYTES = 2L
 
 /**
- * Runs Soarer's command line tools (scas, scdis, scwr, scrd, scinfo, scboot) bundled with the app.
+ * Talks to the converter with Soarer's command line tools (scwr, scrd, scinfo, scboot) bundled with the app.
+ * Configs are assembled and disassembled in Kotlin by [Assembler] and [Disassembler], not with scas/scdis.
  *
  * Every call waits for the tool to finish, reports its output and exit code, and fails with a
  * [ConverterToolException] instead of carrying on with a missing or stale file. Temporary files go to
@@ -28,7 +33,7 @@ private const val BINARY_HEADER_BYTES = 2L
  * On 64-bit Linux the app also ships a 64-bit sctool built from https://github.com/thentenaar/sctools in
  * [nativeDir], whose read/write/info/boot commands replace scrd/scwr/scinfo/scboot. It is used first.
  * If it cannot start (for example a missing library, exit code 127), the app falls back to the
- * original 32-bit tools for the rest of the session. scas and scdis are always Soarer's originals.
+ * original 32-bit tools for the rest of the session.
  */
 class ConverterTools(
     private val toolsDir: Path,
@@ -43,17 +48,19 @@ class ConverterTools(
     /** "sctool (64-bit)" or "Soarer's tools", for showing which tools are in use. */
     val toolsName: String get() = if (useNative) "sctool (64-bit)" else "Soarer's tools"
 
-    /** Assembles config text into a binary with scas. Returns the path of the binary. */
-    suspend fun assemble(configText: String): Path {
-        val txt = workDir.resolve("config.sc")
-        val bin = workDir.resolve("config.scb")
-        withContext(Dispatchers.IO) {
-            Files.writeString(txt, configText)
-            Files.deleteIfExists(bin)
+    /**
+     * Assembles config text into a binary with [Assembler] (the Kotlin replacement for scas).
+     * Included files are looked up in [includeDir]. Returns the path of the binary.
+     */
+    suspend fun assemble(configText: String, includeDir: Path? = null): Path = withContext(Dispatchers.IO) {
+        val bytes = try {
+            Assembler.assemble(configText, includeDir)
+        } catch (e: AssemblerException) {
+            throw ConverterToolException("The config cannot be assembled: ${e.message}")
         }
-        requireOk(run("scas", txt.toString(), bin.toString()))
-        if (!Files.exists(bin)) throw ConverterToolException("scas did not create a binary.")
-        return bin
+        val bin = workDir.resolve("config.scb")
+        Files.write(bin, bytes)
+        bin
     }
 
     /**
@@ -71,18 +78,18 @@ class ConverterTools(
         return run
     }
 
-    /** Reads the config from the converter (scrd) and disassembles it to text (scdis). */
+    /** Reads the config from the converter (sctool or scrd) and disassembles it to text with [Disassembler]. */
     suspend fun read(): String {
         val bin = workDir.resolve("read.scb")
-        val txt = workDir.resolve("read.sc")
-        withContext(Dispatchers.IO) {
-            Files.deleteIfExists(bin)
-            Files.deleteIfExists(txt)
-        }
+        withContext(Dispatchers.IO) { Files.deleteIfExists(bin) }
         val read = requireDevice(requireOk(runEither(listOf("scrd", bin.toString()), listOf("sctool", "read", bin.toString()))))
         if (!Files.exists(bin)) throw ConverterToolException("${read.tool} did not save the config. Is the converter connected?", read)
-        requireOk(run("scdis", bin.toString(), txt.toString()))
-        return withContext(Dispatchers.IO) { Files.readString(txt) }
+        val bytes = withContext(Dispatchers.IO) { Files.readAllBytes(bin) }
+        return try {
+            Disassembler.disassembleToText(bytes)
+        } catch (e: DisassemblerException) {
+            throw ConverterToolException("The config read from the converter cannot be understood: ${e.message}", read)
+        }
     }
 
     /** Shows information about the connected converter (scinfo). */

@@ -37,25 +37,35 @@ class ConverterToolsTest {
     }
 
     @Test
-    fun `assemble waits for scas and returns the binary`() = runBlocking {
-        script("scas", "sleep 1; cp \"$1\" \"$2\"; echo assembled")
+    fun `assemble writes the binary without scas`() = runBlocking {
         val bin = sut().assemble("remapblock\nA B\nendblock\n")
-        assertEquals("remapblock\nA B\nendblock\n", Files.readString(bin))
+        assertEquals("53 43 01 01 00 00 06 01 00 01 04 05", Files.readAllBytes(bin).joinToString(" ") { "%02x".format(it) })
+        val e = assertFailsWith<ConverterToolException> { sut().assemble("remapblock\nA NO_SUCH_KEY\nendblock\n") }
+        assertTrue(e.message!!.contains("NO_SUCH_KEY"), e.message)
     }
 
     @Test
     fun `failing tool reports its output`() = runBlocking {
-        script("scas", "echo 'error: line 3: unknown code'; exit 1")
-        val e = assertFailsWith<ConverterToolException> { sut().assemble("x") }
-        assertTrue(e.message!!.contains("unknown code"), e.message)
+        script("scwr", "echo 'error: device not ready'; exit 1")
+        val e = assertFailsWith<ConverterToolException> { sut().write(work.resolve("x.scb")) }
+        assertTrue(e.message!!.contains("device not ready"), e.message)
         assertEquals(1, e.run?.exitCode)
     }
 
+    /** Shell command that writes the binary of "remapblock / A B / endblock" to the file in $1 or $2. */
+    private fun writeBinary(arg: String) = "printf 'SC\\001\\001\\000\\000\\006\\001\\000\\001\\004\\005' > \"$arg\""
+
     @Test
-    fun `read runs scrd then scdis`() = runBlocking {
-        script("scrd", "echo bin > \"$1\"")
-        script("scdis", "echo 'remapblock' > \"$2\"; echo 'endblock' >> \"$2\"")
-        assertEquals("remapblock\nendblock\n", sut().read())
+    fun `read runs scrd and disassembles`() = runBlocking {
+        script("scrd", writeBinary("$1"))
+        assertEquals("remapblock\n  layer 0\n  A B\nendblock\n", sut().read())
+    }
+
+    @Test
+    fun `unreadable data from the converter is an error`() = runBlocking {
+        script("scrd", "echo garbage > \"$1\"")
+        assertFailsWith<ConverterToolException> { sut().read() }
+        Unit
     }
 
     @Test
@@ -93,13 +103,12 @@ class ConverterToolsTest {
         script("scwr", "exit 1")
         nativeScript("sctool", """
             case "$1" in
-              read) echo bin > "$2"; echo "Writing to '$2'" ;;
+              read) ${writeBinary("$2")}; echo "Writing to '$2'" ;;
               write) echo "Device ready"; echo "Transfer complete" ;;
             esac
         """.trimIndent())
-        script("scdis", "echo 'remapblock' > \"$2\"")
         val tools = sut()
-        assertEquals("remapblock\n", tools.read())
+        assertEquals("remapblock\n  layer 0\n  A B\nendblock\n", tools.read())
         assertTrue(tools.write(work.resolve("x.scb")).output.contains("Transfer complete"))
         assertEquals("sctool (64-bit)", tools.toolsName)
     }

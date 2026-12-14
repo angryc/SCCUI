@@ -1035,7 +1035,7 @@ class SCCUIWindowState(
         isBusy = true
         try {
             statusText = "Assembling config..."
-            val binary = tools.assemble(configText)
+            val binary = tools.assemble(configText, path?.parent)
             val size = tools.settingsSize(binary)
             val sizeText = "$size / $MAX_SETTINGS_BYTES bytes"
             if (size > MAX_SETTINGS_BYTES) {
